@@ -1,0 +1,101 @@
+name: Build AT Super-Lite (arm64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ 'main' ]
+    paths-ignore:
+      - 'README.md'
+      - 'fastlane/**'
+      - 'assets/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: superlite-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-arm64:
+    name: Build AT Super-Lite APK (gms-mobile-arm64)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate translation contributor credits
+        run: python scripts/generate_translation_contributors.py
+
+      - name: Set up JDK 27
+        uses: actions/setup-java@v4
+        with:
+          java-version: '27'
+          distribution: 'temurin'
+
+      - name: Set Up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-cleanup: on-success
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build arm64 Release APK
+        run: ./gradlew assembleGmsMobileArm64Release
+        env:
+          PULL_REQUEST: 'false'
+          GITHUB_OWNER: glow-flow
+          GITHUB_REPO: archive-tune
+
+      - name: Sign APK
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          STORE_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          APK_IN=$(find app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_IN" ]; then
+            echo "::error::No APK found in app/build/outputs/apk"
+            exit 1
+          fi
+          echo "Found APK: $APK_IN"
+          mkdir -p dist
+          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${STORE_PASS:-}" ]; then
+            BUILD_TOOLS=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)
+            KEYSTORE_FILE="$RUNNER_TEMP/at-superlite.jks"
+            trap 'rm -f "$KEYSTORE_FILE"' EXIT
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KEYSTORE_FILE"
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$APK_IN" dist/aligned.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$KEYSTORE_FILE" \
+              --ks-key-alias "$KEY_ALIAS" \
+              --ks-pass "pass:$STORE_PASS" \
+              --key-pass "pass:${KEY_PASS:-$STORE_PASS}" \
+              --out dist/AT-Super-Lite-v16.1.0-arm64-signed.apk \
+              dist/aligned.apk
+            "$BUILD_TOOLS/apksigner" verify dist/AT-Super-Lite-v16.1.0-arm64-signed.apk
+            rm -f dist/aligned.apk
+          else
+            echo "::warning::Signing secrets not configured; uploading unsigned APK"
+            cp "$APK_IN" dist/AT-Super-Lite-v16.1.0-arm64-unsigned.apk
+          fi
+          ls -lh dist/
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AT-Super-Lite-arm64-APK
+          path: dist/*.apk
+          retention-days: 30
