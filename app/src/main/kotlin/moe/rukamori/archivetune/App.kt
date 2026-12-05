@@ -224,15 +224,7 @@ class App :
     }
 
     private fun initializeDeferredAsync() {
-        applicationScope.launch(Dispatchers.IO) {
-            try {
-                youtubeiStreamRepository.preWarm()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (throwable: Throwable) {
-                Timber.tag("YoutubeiResolver").w(throwable, "youtubei.js runtime prewarm failed")
-            }
-        }
+        // Wave 2 Super-Lite: youtubei.js runtime initializes lazily on first stream resolution to save Native Heap
 
         applicationScope.launch(Dispatchers.IO) {
             try {
@@ -327,7 +319,7 @@ class App :
                     YTPlayerUtils.clearPlaybackAuthCaches()
                     BotGuardTokenGenerator.invalidateAll()
                     youtubeiStreamRepository.invalidateSessions()
-                    YTPlayerUtils.preWarmYoutubeiPoTokens(authState)
+                    // Wave 2 Super-Lite: BotGuard WebView mints PoToken lazily on first playback to save ~50MB RAM
                 }
         }
 

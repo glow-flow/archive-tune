@@ -1023,14 +1023,8 @@ class MainActivity : ComponentActivity() {
                                     entry.destination.route?.substringBefore('?') == LOGIN_ROUTE
                                 }
                         }
-                    val menuHazeSourceModifier =
-                        remember(menuHazeState, hasVisibleLoginWebView) {
-                            if (hasVisibleLoginWebView) Modifier else Modifier.hazeSource(menuHazeState)
-                        }
-                    val floatingBarsHazeSourceModifier =
-                        remember(floatingBarsHazeState, hasVisibleLoginWebView) {
-                            if (hasVisibleLoginWebView) Modifier else Modifier.hazeSource(floatingBarsHazeState)
-                        }
+                    val menuHazeSourceModifier: Modifier = Modifier
+                    val floatingBarsHazeSourceModifier: Modifier = Modifier
                     val isAppUpdateScreen = currentRoute?.substringBefore('?') == AppUpdateRoute
                     val currentNavigationLifecycle = navBackStackEntry?.lifecycle?.currentStateFlow
                         ?.collectAsStateWithLifecycle()?.value
@@ -2253,7 +2247,6 @@ class MainActivity : ComponentActivity() {
                                                     modifier =
                                                         Modifier
                                                             .fillMaxSize()
-                                                            .hazeSource(floatingBarsHazeState, zIndex = 1f)
                                                             .padding(
                                                                 bottom = if (!playerBottomSheetState.isDismissed) MiniPlayerHeight else 0.dp,
                                                             ).navigationBarsPadding(),

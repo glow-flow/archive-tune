@@ -75,9 +75,9 @@ jobs:
               --ks-key-alias "$KEY_ALIAS" \
               --ks-pass "pass:$STORE_PASS" \
               --key-pass "pass:${KEY_PASS:-$STORE_PASS}" \
-              --out dist/AT-Super-Lite-v16.1.0-arm64-signed.apk \
+              --out dist/AT-Super-Lite-v16.1.0-w2-arm64-signed.apk \
               dist/aligned.apk
-            "$BUILD_TOOLS/apksigner" verify dist/AT-Super-Lite-v16.1.0-arm64-signed.apk
+            "$BUILD_TOOLS/apksigner" verify dist/AT-Super-Lite-v16.1.0-w2-arm64-signed.apk
             rm -f dist/aligned.apk
           else
             echo "::warning::Signing secrets not configured; uploading unsigned APK"
