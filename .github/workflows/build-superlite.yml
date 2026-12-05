@@ -27,14 +27,6 @@ jobs:
           submodules: true
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Generate translation contributor credits
-        run: python scripts/generate_translation_contributors.py
-
       - name: Set up JDK 27
         uses: actions/setup-java@v6
         with:
