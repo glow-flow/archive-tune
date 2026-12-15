@@ -2,6 +2,15 @@ name: Build AT Super-Lite (arm64)
 
 on:
   workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build mode (release = 16MB R8 shrunk, fast-debug = ~3-4m no R8)'
+        required: false
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - fast-debug
   push:
     branches: [ 'main' ]
     paths-ignore:
@@ -17,6 +26,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  unit-tests:
+    name: Unit & Property Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Set up JDK 27
+        uses: actions/setup-java@v6
+        with:
+          java-version: '27'
+          distribution: 'temurin'
+
+      - name: Set Up Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-cleanup: on-success
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Run unit & property tests
+        run: ./gradlew :core:test :app:testGmsMobileArm64DebugUnitTest --parallel --stacktrace
+
   build-arm64:
     name: Build AT Super-Lite APK (gms-mobile-arm64)
     runs-on: ubuntu-latest
@@ -41,11 +77,13 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run unit & property tests
-        run: ./gradlew :core:test :app:testGmsMobileArm64DebugUnitTest --stacktrace
-
-      - name: Build arm64 Release APK
-        run: ./gradlew assembleGmsMobileArm64Release
+      - name: Build arm64 APK
+        run: |
+          if [ "${{ inputs.build_mode }}" = "fast-debug" ]; then
+            ./gradlew assembleGmsMobileArm64Debug --parallel
+          else
+            ./gradlew assembleGmsMobileArm64Release --parallel
+          fi
         env:
           PULL_REQUEST: 'false'
           GITHUB_OWNER: glow-flow
@@ -79,7 +117,9 @@ jobs:
           fi
           echo "Found APK: $APK_IN"
           mkdir -p dist
-          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${STORE_PASS:-}" ]; then
+          if [ "${{ inputs.build_mode }}" = "fast-debug" ]; then
+            cp "$APK_IN" dist/AT-Super-Lite-v16.1.0-arm64-fast-debug.apk
+          elif [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${STORE_PASS:-}" ]; then
             BUILD_TOOLS=$(ls -d "${ANDROID_HOME:-$ANDROID_SDK_ROOT}"/build-tools/* | sort -V | tail -n 1)
             KEYSTORE_FILE="$RUNNER_TEMP/at-superlite.jks"
             trap 'rm -f "$KEYSTORE_FILE"' EXIT
