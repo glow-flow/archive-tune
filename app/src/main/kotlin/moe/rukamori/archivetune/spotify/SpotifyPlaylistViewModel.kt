@@ -35,17 +35,22 @@ class SpotifyPlaylistViewModel
         savedStateHandle: SavedStateHandle,
         private val repository: SpotifyLibraryRepository,
         private val resolveSpotifyPlaylistDownloads: ResolveSpotifyPlaylistDownloadsUseCase,
+        private val importSpotifyCollection: ImportSpotifyCollectionUseCase,
     ) : ViewModel() {
         private val playlistId: String = savedStateHandle.get<String>("playlistId").orEmpty()
 
         private val _uiState = MutableStateFlow(SpotifyPlaylistUiState(isLoading = true))
         val uiState: StateFlow<SpotifyPlaylistUiState> = _uiState.asStateFlow()
 
+        private val _importState = MutableStateFlow<SpotifyImportUiState>(SpotifyImportUiState.Idle)
+        val importState: StateFlow<SpotifyImportUiState> = _importState.asStateFlow()
+
         private val eventChannel = Channel<SpotifyPlaylistEvent>(Channel.BUFFERED)
         val events = eventChannel.receiveAsFlow()
 
         private var reloadJob: Job? = null
         private var downloadResolutionJob: Job? = null
+        private var importJob: Job? = null
 
         init {
             reload()
@@ -125,6 +130,51 @@ class SpotifyPlaylistViewModel
                         eventChannel.send(SpotifyPlaylistEvent.DownloadResolutionFailed)
                     }
                 }
+        }
+
+        fun importPlaylist() {
+            val state = _uiState.value
+            val currentPlaylist = state.playlist ?: return
+            val tracks = state.tracks
+            if (tracks.isEmpty() || importJob?.isActive == true) return
+
+            importJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    _importState.value =
+                        SpotifyImportUiState.Running(
+                            SpotifyImportProgress(resolved = 0, total = tracks.size),
+                        )
+                    try {
+                        val result =
+                            importSpotifyCollection.importPlaylist(
+                                playlistName = currentPlaylist.name,
+                                spotifyPlaylistId = currentPlaylist.id,
+                                tracks = tracks,
+                                onProgress = { progress ->
+                                    _importState.value = SpotifyImportUiState.Running(progress)
+                                },
+                            )
+                        _importState.value = SpotifyImportUiState.Completed(result)
+                    } catch (error: CancellationException) {
+                        _importState.value = SpotifyImportUiState.Idle
+                        throw error
+                    } catch (error: Throwable) {
+                        reportException(error)
+                        _importState.value = SpotifyImportUiState.Failed(error.message)
+                    }
+                }
+        }
+
+        fun cancelImport() {
+            importJob?.cancel()
+            importJob = null
+            _importState.value = SpotifyImportUiState.Idle
+        }
+
+        fun dismissImportState() {
+            if (importJob?.isActive != true) {
+                _importState.value = SpotifyImportUiState.Idle
+            }
         }
     }
 

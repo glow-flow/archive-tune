@@ -105,6 +105,13 @@ class LyricsHelper
                 PaxsenixMusixmatchLyricsProvider to EnablePaxsenixMusixmatchLyricsKey,
             )
 
+        private val defaultEnabledProviders =
+            setOf<LyricsProvider>(
+                LrcLibLyricsProvider,
+                BetterLyricsProvider,
+                YouTubeLyricsProvider,
+            )
+
         private val paxsenixProviders =
             setOf(
                 PaxsenixAppleMusicLyricsProvider,
@@ -455,11 +462,14 @@ class LyricsHelper
                 )
             val userOrdered = orderedEnums.mapNotNull { providerMap[it] }
             val rest = baseProviders.filterNot { it in userOrdered }
-            val paxsenixEnabled = preferences[EnablePaxsenixLyricsKey] ?: true
+            val paxsenixEnabled = preferences[EnablePaxsenixLyricsKey] ?: false
             val paxsenixApiKeyConfigured = !preferences[PaxsenixApiKeyKey].isNullOrBlank()
             val moduleProviders = moduleProviders()
             return moduleProviders + (userOrdered + rest).distinct().filter { provider ->
-                val providerEnabled = providerPreferenceKeys[provider]?.let { preferences[it] } ?: true
+                val defaultEnabled = provider in defaultEnabledProviders
+                val providerEnabled =
+                    providerPreferenceKeys[provider]?.let { key -> preferences[key] ?: defaultEnabled }
+                        ?: defaultEnabled
                 val paxsenixProviderEnabled =
                     provider !in paxsenixProviders || (paxsenixEnabled && paxsenixApiKeyConfigured)
                 providerEnabled && paxsenixProviderEnabled
@@ -530,10 +540,10 @@ class LyricsHelper
         companion object {
             private const val SEARCH_CACHE_BYTES = 8 * 1024 * 1024
             private const val SINGLE_CACHE_BYTES = 4 * 1024 * 1024
-            private const val MAX_CONCURRENT_PROVIDERS = 6
-            private const val FETCH_TIMEOUT_MS = 12_000L
-            private const val PROVIDER_TIMEOUT_MS = 8_000L
-            private const val QUALITY_GRACE_MS = 1_500L
+            private const val MAX_CONCURRENT_PROVIDERS = 2
+            private const val FETCH_TIMEOUT_MS = 5_000L
+            private const val PROVIDER_TIMEOUT_MS = 4_000L
+            private const val QUALITY_GRACE_MS = 400L
             private const val PROVIDER_PRIORITY_GRACE_MS = 350L
             private const val SEARCH_CACHE_TTL_MS = 120_000L
             private const val WORD_SYNCED_QUALITY = 2

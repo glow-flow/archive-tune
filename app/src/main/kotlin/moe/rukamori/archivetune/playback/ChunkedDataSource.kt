@@ -31,8 +31,16 @@ internal class ChunkedDataSource(
         check(request == null)
         request = dataSpec
         bytesRead = 0L
-        val resolvedLength = openNextChunk(dataSpec)
-        return if (dataSpec.length == C.LENGTH_UNSET.toLong()) resolvedLength else dataSpec.length
+        return try {
+            val resolvedLength = openNextChunk(dataSpec)
+            if (dataSpec.length == C.LENGTH_UNSET.toLong()) resolvedLength else dataSpec.length
+        } catch (throwable: Throwable) {
+            request = null
+            bytesRead = 0L
+            chunkBytesRemaining = C.LENGTH_UNSET.toLong()
+            upstreamOpen = false
+            throw throwable
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
@@ -90,8 +98,9 @@ internal class ChunkedDataSource(
             }
         val chunkSpec = length?.let { dataSpec.subrange(0L, it) } ?: dataSpec
         chunkBytesRemaining = chunkSpec.length
+        val resolvedLength = upstream.open(chunkSpec)
         upstreamOpen = true
-        return upstream.open(chunkSpec)
+        return resolvedLength
     }
 
     private fun closeUpstream() {

@@ -63,6 +63,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,6 +113,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -348,6 +350,17 @@ fun LyricsV2(
                 latestSliderPositionProvider.value() ?: player.currentPosition,
             )
             while (isActive) {
+                if (!isPlaying && latestSliderPositionProvider.value() == null) {
+                    lyricsRenderViewModel.onPlaybackFrame(
+                        positionMs = player.currentPosition,
+                        sampleTimeNanos = SystemClock.elapsedRealtimeNanos(),
+                        playbackSpeed = player.playbackParameters.speed,
+                        isAdvancing = false,
+                        durationMs = player.duration,
+                    )
+                    snapshotFlow { isPlaying || latestSliderPositionProvider.value() != null }
+                        .first { it }
+                }
                 withFrameNanos {
                     val sliderPosition = latestSliderPositionProvider.value()
                     lyricsRenderViewModel.onPlaybackFrame(

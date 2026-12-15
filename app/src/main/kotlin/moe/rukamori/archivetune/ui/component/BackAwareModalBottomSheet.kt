@@ -16,14 +16,18 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -49,6 +53,7 @@ fun BackAwareModalBottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val currentOnDismissRequest by rememberUpdatedState(onDismissRequest)
+    var hasWindowScopedOwner by remember { mutableStateOf(true) }
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
         modifier = modifier,
@@ -59,7 +64,7 @@ fun BackAwareModalBottomSheet(
         contentColor = contentColor,
         dragHandle = dragHandle,
         contentWindowInsets = contentWindowInsets,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !hasWindowScopedOwner),
     ) {
         val scope = rememberCoroutineScope()
 
@@ -71,24 +76,30 @@ fun BackAwareModalBottomSheet(
             remember(view, inheritedScreenOwner) {
                 val resolved = view.findViewTreeNavigationEventDispatcherOwner()
                 val picked = BackOwnershipPolicy.pickSheetOwner(resolved, inheritedScreenOwner)
-                if (picked != null) {
-                    picked
-                } else {
+                if (picked == null) {
                     Log.w(
                         SheetBackTag,
-                        "No window-scoped NavigationEventDispatcherOwner for this sheet: back " +
-                            "will land on the inherited screen dispatcher and never reach the sheet.",
+                        "No window-scoped NavigationEventDispatcherOwner for this sheet; " +
+                            "re-enabling default ModalBottomSheet back-press dismissal.",
                     )
-                    inheritedScreenOwner
                 }
+                picked
             }
 
-        CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides sheetWindowOwner) {
-            BackHandler(enabled = sheetState.isVisible) {
-                scope.launch { sheetState.hide() }.invokeOnCompletion {
-                    if (!sheetState.isVisible) currentOnDismissRequest()
+        SideEffect {
+            hasWindowScopedOwner = sheetWindowOwner != null
+        }
+
+        if (sheetWindowOwner != null) {
+            CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides sheetWindowOwner) {
+                BackHandler(enabled = sheetState.targetValue != SheetValue.Hidden) {
+                    scope.launch { sheetState.hide() }.invokeOnCompletion {
+                        if (!sheetState.isVisible) currentOnDismissRequest()
+                    }
                 }
+                content()
             }
+        } else {
             content()
         }
     }

@@ -23,6 +23,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -40,6 +42,7 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 object PreferenceStore {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _prefs = MutableStateFlow<Preferences?>(null)
+    val prefs: StateFlow<Preferences?> = _prefs.asStateFlow()
 
     @Volatile private var started = false
 
@@ -70,32 +73,36 @@ object PreferenceStore {
     }
 }
 
-operator fun <T> DataStore<Preferences>.get(key: Preferences.Key<T>): T? =
-    PreferenceStore.get(key)
-        ?: if (Looper.getMainLooper().thread == Thread.currentThread()) {
-            null
-        } else {
-            runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(1500) {
-                    data.first()[key]
-                }
+operator fun <T> DataStore<Preferences>.get(key: Preferences.Key<T>): T? {
+    val cached = PreferenceStore.prefs.value
+    if (cached != null) return cached[key]
+    return if (Looper.getMainLooper().thread == Thread.currentThread()) {
+        null
+    } else {
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1500) {
+                data.first()[key]
             }
         }
+    }
+}
 
 fun <T> DataStore<Preferences>.get(
     key: Preferences.Key<T>,
     defaultValue: T,
-): T =
-    PreferenceStore.get(key)
-        ?: if (Looper.getMainLooper().thread == Thread.currentThread()) {
-            defaultValue
-        } else {
-            runBlocking(Dispatchers.IO) {
-                withTimeoutOrNull(1500) {
-                    data.first()[key]
-                } ?: defaultValue
-            }
+): T {
+    val cached = PreferenceStore.prefs.value
+    if (cached != null) return cached[key] ?: defaultValue
+    return if (Looper.getMainLooper().thread == Thread.currentThread()) {
+        defaultValue
+    } else {
+        runBlocking(Dispatchers.IO) {
+            withTimeoutOrNull(1500) {
+                data.first()[key]
+            } ?: defaultValue
         }
+    }
+}
 
 suspend fun <T> DataStore<Preferences>.getAsync(key: Preferences.Key<T>): T? = data.first()[key]
 
@@ -122,15 +129,17 @@ fun <T> rememberPreference(
     defaultValue: T,
 ): MutableState<T> {
     val context = LocalContext.current
+    PreferenceStore.start(context.applicationContext)
 
+    val initialValue = remember(key, defaultValue) { PreferenceStore.get(key) ?: defaultValue }
     val state =
-        remember {
-            context.dataStore.data
-                .map { it[key] ?: defaultValue }
+        remember(key, defaultValue) {
+            PreferenceStore.prefs
+                .map { prefs -> prefs?.get(key) ?: defaultValue }
                 .distinctUntilChanged()
-        }.collectAsState(defaultValue)
+        }.collectAsState(initial = initialValue)
 
-    return remember {
+    return remember(key, defaultValue) {
         object : MutableState<T> {
             override var value: T
                 get() = state.value
@@ -153,15 +162,20 @@ inline fun <reified T : Enum<T>> rememberEnumPreference(
     defaultValue: T,
 ): MutableState<T> {
     val context = LocalContext.current
+    PreferenceStore.start(context.applicationContext)
 
+    val initialValue =
+        remember(key, defaultValue) {
+            PreferenceStore.get(key).toEnum(defaultValue = defaultValue)
+        }
     val state =
-        remember {
-            context.dataStore.data
-                .map { it[key].toEnum(defaultValue = defaultValue) }
+        remember(key, defaultValue) {
+            PreferenceStore.prefs
+                .map { prefs -> prefs?.get(key).toEnum(defaultValue = defaultValue) }
                 .distinctUntilChanged()
-        }.collectAsState(defaultValue)
+        }.collectAsState(initial = initialValue)
 
-    return remember {
+    return remember(key, defaultValue) {
         object : MutableState<T> {
             override var value: T
                 get() = state.value

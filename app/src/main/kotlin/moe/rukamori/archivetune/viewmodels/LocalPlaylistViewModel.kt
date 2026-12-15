@@ -49,7 +49,6 @@ import moe.rukamori.archivetune.constants.PlaylistSuggestionSourceKey
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.PlaylistSong
 import moe.rukamori.archivetune.extensions.filterBlockedArtists
-import moe.rukamori.archivetune.extensions.reversed
 import moe.rukamori.archivetune.extensions.toEnum
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.SongItem
@@ -66,8 +65,6 @@ import moe.rukamori.archivetune.utils.PlaylistSuggestionQueryBuilder
 import moe.rukamori.archivetune.utils.SyncUtils
 import moe.rukamori.archivetune.utils.dataStore
 import moe.rukamori.archivetune.utils.reportException
-import java.text.Collator
-import java.util.Locale
 import javax.inject.Inject
 
 @HiltViewModel
@@ -108,37 +105,12 @@ class LocalPlaylistViewModel
                     .map { preferences -> preferences[HideVideoKey] ?: false }
                     .distinctUntilChanged(),
             ) { songs, sortType, sortDescending, hideVideo ->
-                val visibleSongs =
-                    songs
-                        .filter { playlistSong -> playlistSong.song.artists.none { it.blockedAt != null } }
-                        .filter { playlistSong -> !hideVideo || !playlistSong.song.song.isMusicVideo }
-                when (sortType) {
-                    PlaylistSongSortType.CUSTOM -> {
-                        visibleSongs
-                    }
-
-                    PlaylistSongSortType.CREATE_DATE -> {
-                        visibleSongs.sortedBy { it.map.id }
-                    }
-
-                    PlaylistSongSortType.NAME -> {
-                        visibleSongs.sortedBy { it.song.song.title }
-                    }
-
-                    PlaylistSongSortType.ARTIST -> {
-                        val collator = Collator.getInstance(Locale.getDefault())
-                        collator.strength = Collator.PRIMARY
-                        visibleSongs.sortedWith(
-                            compareBy(collator) { song ->
-                                song.song.artists.joinToString("") { artist -> artist.name }
-                            },
-                        )
-                    }
-
-                    PlaylistSongSortType.PLAY_TIME -> {
-                        visibleSongs.sortedBy { it.song.song.totalPlayTime }
-                    }
-                }.reversed(sortDescending && sortType != PlaylistSongSortType.CUSTOM)
+                sortPlaylistSongs(
+                    songs = songs,
+                    sortType = sortType,
+                    sortDescending = sortDescending,
+                    hideVideo = hideVideo,
+                )
             }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
         fun updateSortPreference(
@@ -205,10 +177,12 @@ class LocalPlaylistViewModel
                         .playlistSongs(playlistId)
                         .first()
                         .sortedWith(compareBy({ it.map.position }, { it.map.id }))
-                database.withTransaction {
-                    sortedSongs.forEachIndexed { index, playlistSong ->
-                        if (playlistSong.map.position != index) {
-                            update(playlistSong.map.copy(position = index))
+                if (sortedSongs.withIndex().any { (i, s) -> s.map.position != i }) {
+                    database.withTransaction {
+                        sortedSongs.forEachIndexed { index, playlistSong ->
+                            if (playlistSong.map.position != index) {
+                                update(playlistSong.map.copy(position = index))
+                            }
                         }
                     }
                 }

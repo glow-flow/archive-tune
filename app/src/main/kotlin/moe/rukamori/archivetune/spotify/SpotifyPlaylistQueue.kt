@@ -23,7 +23,7 @@ class SpotifyPlaylistQueue(
     private val initialTracks: List<SpotifyTrack> = emptyList(),
     private val startIndex: Int = 0,
     override val preloadItem: MediaMetadata? = null,
-    private val initialResolveLimit: Int? = null,
+    private val initialResolveLimit: Int? = DEFAULT_INITIAL_RESOLVE_LIMIT,
 ) : Queue {
     private val allTracks = mutableListOf<SpotifyTrack>()
     private var resolveOffset = 0
@@ -131,6 +131,7 @@ class SpotifyPlaylistQueue(
     }
 
     companion object {
+        const val DEFAULT_INITIAL_RESOLVE_LIMIT = 15
         private const val SPOTIFY_PAGE_SIZE = 50
         private const val RESOLVE_BATCH_SIZE = 20
     }

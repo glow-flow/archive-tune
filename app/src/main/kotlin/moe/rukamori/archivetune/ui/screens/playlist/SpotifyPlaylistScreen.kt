@@ -12,7 +12,9 @@ package moe.rukamori.archivetune.ui.screens.playlist
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -29,14 +31,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
@@ -78,6 +83,7 @@ import moe.rukamori.archivetune.constants.AppBarHeight
 import moe.rukamori.archivetune.extensions.togglePlayPause
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.spotify.SpotifyDownloadItem
+import moe.rukamori.archivetune.spotify.SpotifyImportUiState
 import moe.rukamori.archivetune.spotify.SpotifyMapper
 import moe.rukamori.archivetune.spotify.SpotifyPlaybackResolver
 import moe.rukamori.archivetune.spotify.SpotifyPlaylistEvent
@@ -113,6 +119,7 @@ fun SpotifyPlaylistScreen(
     viewModel: SpotifyPlaylistViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val importState by viewModel.importState.collectAsStateWithLifecycle()
     val downloadUtil = LocalDownloadUtil.current
     val downloads by downloadUtil.downloads.collectAsStateWithLifecycle()
     val playerConnection = LocalPlayerConnection.current
@@ -296,6 +303,7 @@ fun SpotifyPlaylistScreen(
                         initialTracks = queueTracks,
                         startIndex = boundedStartIndex,
                         preloadItem = preloadItem,
+                        initialResolveLimit = SpotifyPlaylistQueue.DEFAULT_INITIAL_RESOLVE_LIMIT,
                     ),
                 )
             } finally {
@@ -371,6 +379,13 @@ fun SpotifyPlaylistScreen(
                             onToggleAdd = null,
                             additionalPrimaryActions = { contentColor ->
                                 if (tracks.isNotEmpty()) {
+                                    MediaDetailIconAction(
+                                        icon = R.drawable.playlist_add,
+                                        contentDescription = R.string.import_playlist,
+                                        contentColor = contentColor,
+                                        enabled = !state.isLoading && importState !is SpotifyImportUiState.Running,
+                                        onClick = viewModel::importPlaylist,
+                                    )
                                     MediaDetailAction(
                                         contentDescription =
                                             if (downloadState == HeaderDownloadState.Completed) {
@@ -634,6 +649,111 @@ fun SpotifyPlaylistScreen(
                             .union(WindowInsets.ime),
                     ).align(Alignment.BottomCenter),
         )
+    }
+
+    when (val currentImportState = importState) {
+        SpotifyImportUiState.Idle -> Unit
+
+        is SpotifyImportUiState.Running -> {
+            val progress = currentImportState.progress
+            AlertDialog(
+                onDismissRequest = {},
+                title = { Text(stringResource(R.string.import_playlist)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LinearProgressIndicator(
+                            progress = {
+                                if (progress.total > 0) {
+                                    (progress.resolved.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "${progress.resolved} / ${progress.total} (${progress.matched} matched)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = viewModel::cancelImport) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                },
+            )
+        }
+
+        is SpotifyImportUiState.Completed -> {
+            val result = currentImportState.result
+            AlertDialog(
+                onDismissRequest = viewModel::dismissImportState,
+                title = { Text(stringResource(R.string.import_result_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Imported ${result.matched} / ${result.total} tracks",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (result.failed > 0) {
+                            Text(
+                                text = pluralStringResource(R.plurals.import_result_some_failed, result.failed, result.failed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (result.playlistId != null) {
+                        TextButton(
+                            onClick = {
+                                val targetPlaylistId = result.playlistId
+                                viewModel.dismissImportState()
+                                navController.navigate("local_playlist/$targetPlaylistId")
+                            },
+                        ) {
+                            Text(stringResource(R.string.playlists))
+                        }
+                    } else {
+                        TextButton(onClick = viewModel::dismissImportState) {
+                            Text(stringResource(android.R.string.ok))
+                        }
+                    }
+                },
+                dismissButton =
+                    if (result.playlistId != null) {
+                        {
+                            TextButton(onClick = viewModel::dismissImportState) {
+                                Text(stringResource(android.R.string.ok))
+                            }
+                        }
+                    } else {
+                        null
+                    },
+            )
+        }
+
+        is SpotifyImportUiState.Failed -> {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissImportState,
+                title = { Text(stringResource(R.string.import_failed)) },
+                text = {
+                    Text(
+                        text = currentImportState.message ?: stringResource(R.string.error_unknown),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = viewModel::dismissImportState) {
+                        Text(stringResource(android.R.string.ok))
+                    }
+                },
+            )
+        }
     }
 }
 

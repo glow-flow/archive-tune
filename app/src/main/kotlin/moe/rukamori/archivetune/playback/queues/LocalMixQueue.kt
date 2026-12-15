@@ -30,7 +30,7 @@ class LocalMixQueue(
             val playlistSongIds =
                 playlistSongEntities
                     .filterNot { it.song.song.isPodcast }
-                    .map { it.map.songId }
+                    .mapTo(LinkedHashSet()) { it.map.songId }
 
             val relatedSongs =
                 playlistSongIds.flatMap { songId ->

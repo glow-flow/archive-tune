@@ -202,44 +202,13 @@ abstract class InternalDatabase : RoomDatabase() {
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .setTransactionExecutor(
                         java.util.concurrent.Executors
-                            .newFixedThreadPool(4),
+                            .newSingleThreadExecutor(),
                     ).setQueryExecutor(
                         java.util.concurrent.Executors
-                            .newFixedThreadPool(4),
+                            .newFixedThreadPool(2),
                     ).build()
 
-            fun shouldResetDb(t: Throwable): Boolean {
-                val msg = (t.message ?: "").lowercase()
-                return msg.contains("room cannot verify the data integrity") ||
-                    msg.contains("forgot to update the version number") ||
-                    msg.contains("migration didn't properly handle") ||
-                    msg.contains("room openhelper verification failed")
-            }
-
-            var db = build()
-            try {
-                db.openHelper.writableDatabase
-            } catch (t: Throwable) {
-                if (!shouldResetDb(t)) throw t
-                Log.e(TAG, "Database open failed, attempting schema repair", t)
-                runCatching { db.close() }
-
-                val repaired =
-                    runCatching { SchemaTools.repairDatabaseFile(context = context, name = DB_NAME) }
-                        .onFailure { Log.e(TAG, "Schema repair failed, recreating database", it) }
-                        .isSuccess
-
-                db = build()
-                runCatching { db.openHelper.writableDatabase }.getOrElse { openError ->
-                    Log.e(TAG, "Database still failed to open after schema repair=$repaired, recreating database", openError)
-                    runCatching { db.close() }
-                    runCatching { context.deleteDatabase(DB_NAME) }
-                    db = build()
-                    db.openHelper.writableDatabase
-                }
-            }
-
-            return MusicDatabase(delegate = db)
+            return MusicDatabase(delegate = build())
         }
     }
 }
@@ -247,20 +216,19 @@ abstract class InternalDatabase : RoomDatabase() {
 private class DatabaseCallback : RoomDatabase.Callback() {
     override fun onOpen(db: SupportSQLiteDatabase) {
         super.onOpen(db)
-        java.util.concurrent.Executors.newSingleThreadExecutor().execute {
-            try {
-                db.query("PRAGMA busy_timeout = 60000").close()
-                db.query("PRAGMA cache_size = -8000").close()
-                db.query("PRAGMA wal_autocheckpoint = 1000").close()
-                db.query("PRAGMA synchronous = NORMAL").close()
-                db.query("PRAGMA temp_store = MEMORY").close()
-                db.query("PRAGMA mmap_size = 67108864").close()
+        try {
+            db.query("PRAGMA busy_timeout = 60000").close()
+            db.query("PRAGMA cache_size = -8000").close()
+            db.query("PRAGMA wal_autocheckpoint = 1000").close()
+            db.query("PRAGMA synchronous = NORMAL").close()
+            db.query("PRAGMA temp_store = MEMORY").close()
+            db.query("PRAGMA mmap_size = 67108864").close()
 
-                cleanupDuplicatePlaylistsOnOpen(db)
-                ensurePlaylistBrowseIdIndex(db)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to set PRAGMA settings", e)
-            }
+            cleanupDuplicatePlaylistsOnOpen(db)
+            ensurePlaylistBrowseIdIndex(db)
+            ensurePerformanceIndexes(db)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to set PRAGMA settings", e)
         }
     }
 
@@ -321,6 +289,23 @@ private class DatabaseCallback : RoomDatabase.Callback() {
             db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_playlist_browseId ON playlist (browseId) WHERE browseId IS NOT NULL")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to create browseId index", e)
+        }
+    }
+
+    private fun ensurePerformanceIndexes(db: SupportSQLiteDatabase) {
+        val statements = listOf(
+            "CREATE INDEX IF NOT EXISTS idx_song_liked_order ON song(liked, likedOrder, likedDate)",
+            "CREATE INDEX IF NOT EXISTS idx_song_in_library ON song(inLibrary)",
+            "CREATE INDEX IF NOT EXISTS idx_playlist_song_map_pos ON playlist_song_map(playlistId, position)",
+            "CREATE INDEX IF NOT EXISTS idx_artist_name ON artist(name)",
+            "CREATE INDEX IF NOT EXISTS idx_event_timestamp ON event(timestamp)",
+        )
+        for (sql in statements) {
+            try {
+                db.execSQL(sql)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to create index: $sql", e)
+            }
         }
     }
 }

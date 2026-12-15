@@ -40,9 +40,14 @@ internal class PlaybackHttpClient(
     private val baseClient: OkHttpClient,
     private val connectionPool: () -> ConnectionPool = { ConnectionPool() },
 ) : Call.Factory {
-    private var configuration: YoutubeiNetworkConfiguration? = null
-    private var client: OkHttpClient? = null
-    private var streamIpv6: Boolean? = null
+    private data class ClientKey(
+        val configuration: YoutubeiNetworkConfiguration,
+        val requestedIpv6: Boolean?,
+    )
+
+    private var activeConfiguration: YoutubeiNetworkConfiguration? = null
+    private var sharedPool: ConnectionPool? = null
+    private val clients = LinkedHashMap<ClientKey, OkHttpClient>(MAX_CACHED_CLIENTS + 1, 0.75f, true)
 
     @Synchronized
     override fun newCall(request: Request): Call {
@@ -50,43 +55,68 @@ internal class PlaybackHttpClient(
         val requestedIpv6 = request.url.queryParameter("ip")
             ?.takeIf { it.isNotBlank() && request.url.host.isGoogleVideoHost() && current.proxy == null }
             ?.contains(':')
-        if (current != configuration || requestedIpv6 != streamIpv6) {
-            client?.connectionPool?.evictAll()
-            val username = current.proxyUsername
-            val password = current.proxyPassword
-            val dns = if (requestedIpv6 == null) current.dns else Dns { hostname ->
-                val addresses = current.dns.lookup(hostname)
-                if (hostname.isGoogleVideoHost()) {
-                    addresses.filter { (it is Inet6Address) == requestedIpv6 }
-                        .ifEmpty { addresses }
+        if (current != activeConfiguration) {
+            sharedPool?.evictAll()
+            sharedPool = connectionPool()
+            clients.clear()
+            activeConfiguration = current
+        }
+        val key = ClientKey(current, requestedIpv6)
+        val client =
+            clients[key]
+                ?: buildClient(current, requestedIpv6, requireNotNull(sharedPool)).also { built ->
+                    if (clients.size >= MAX_CACHED_CLIENTS) {
+                        val eldest = clients.entries.iterator()
+                        if (eldest.hasNext()) {
+                            eldest.next()
+                            eldest.remove()
+                        }
+                    }
+                    clients[key] = built
+                }
+        return client.newCall(request)
+    }
+
+    private fun buildClient(
+        current: YoutubeiNetworkConfiguration,
+        requestedIpv6: Boolean?,
+        pool: ConnectionPool,
+    ): OkHttpClient {
+        val username = current.proxyUsername
+        val password = current.proxyPassword
+        val dns = if (requestedIpv6 == null) current.dns else Dns { hostname ->
+            val addresses = current.dns.lookup(hostname)
+            if (hostname.isGoogleVideoHost()) {
+                addresses.filter { (it is Inet6Address) == requestedIpv6 }
+                    .ifEmpty { addresses }
+            } else {
+                addresses
+            }
+        }
+        return baseClient.newBuilder()
+            .connectionPool(pool)
+            .proxy(current.proxy ?: Proxy.NO_PROXY)
+            .dns(dns)
+            .eventListener(
+                playbackAddressFamilyFallback.connectionListener(current.networkIdentity) {
+                    Timber.w("IPv6 connection to YouTube media failed; using IPv4 on this network")
+                },
+            )
+            .proxyAuthenticator { _, response ->
+                if (current.proxy == null || username.isNullOrBlank() || password.isNullOrBlank() ||
+                    response.request.header("Proxy-Authorization") != null
+                ) {
+                    null
                 } else {
-                    addresses
+                    response.request.newBuilder()
+                        .header("Proxy-Authorization", Credentials.basic(username, password))
+                        .build()
                 }
             }
-            client = baseClient.newBuilder()
-                .connectionPool(connectionPool())
-                .proxy(current.proxy ?: Proxy.NO_PROXY)
-                .dns(dns)
-                .eventListener(
-                    playbackAddressFamilyFallback.connectionListener(current.networkIdentity) {
-                        Timber.w("IPv6 connection to YouTube media failed; using IPv4 on this network")
-                    },
-                )
-                .proxyAuthenticator { _, response ->
-                    if (current.proxy == null || username.isNullOrBlank() || password.isNullOrBlank() ||
-                        response.request.header("Proxy-Authorization") != null
-                    ) {
-                        null
-                    } else {
-                        response.request.newBuilder()
-                            .header("Proxy-Authorization", Credentials.basic(username, password))
-                            .build()
-                    }
-                }
-                .build()
-            configuration = current
-            streamIpv6 = requestedIpv6
-        }
-        return requireNotNull(client).newCall(request)
+            .build()
+    }
+
+    private companion object {
+        const val MAX_CACHED_CLIENTS = 3
     }
 }

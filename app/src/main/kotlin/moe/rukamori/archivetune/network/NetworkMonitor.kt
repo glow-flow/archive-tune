@@ -17,6 +17,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -32,7 +33,10 @@ internal interface NetworkEvents<T> {
 internal class ValidatedNetworkRegistry<T>(
     initialValidatedNetworks: Set<T> = emptySet(),
 ) {
-    private val validatedNetworks = initialValidatedNetworks.toMutableSet()
+    private val validatedNetworks: MutableSet<T> =
+        ConcurrentHashMap.newKeySet<T>().apply {
+            addAll(initialValidatedNetworks)
+        }
 
     fun isOnline(): Boolean = validatedNetworks.isNotEmpty()
 
@@ -41,15 +45,15 @@ internal class ValidatedNetworkRegistry<T>(
         isValidatedInternet: Boolean,
     ): Boolean {
         if (isValidatedInternet) {
-            validatedNetworks += network
+            validatedNetworks.add(network)
         } else {
-            validatedNetworks -= network
+            validatedNetworks.remove(network)
         }
         return isOnline()
     }
 
     fun onLost(network: T): Boolean {
-        validatedNetworks -= network
+        validatedNetworks.remove(network)
         return isOnline()
     }
 }

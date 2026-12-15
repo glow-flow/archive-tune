@@ -149,7 +149,7 @@ class GatekeeperRepository
         }
 
         private fun unavailable(): GatekeeperResult.Unavailable {
-            NetworkGatekeeper.setConnectionBlocked(true)
+            NetworkGatekeeper.setConnectionBlocked(false)
             return GatekeeperResult.Unavailable
         }
 
@@ -189,8 +189,8 @@ class GatekeeperRepository
             const val HEADER_PACKAGE_NAME = "x-client-package-name"
             const val HEADER_VERSION_CODE = "x-client-version-code"
             const val HTTP_SERVER_ERROR_MINIMUM = 500
-            const val CONNECT_TIMEOUT_MILLIS = 10_000L
-            const val REQUEST_TIMEOUT_MILLIS = 15_000L
+            const val CONNECT_TIMEOUT_MILLIS = 8_000L
+            const val REQUEST_TIMEOUT_MILLIS = 8_000L
             const val MAX_PLAIN_TEXT_MESSAGE_LENGTH = 500
             const val ERROR_KEY = "error"
             val TOP_LEVEL_MESSAGE_KEYS = listOf("message", "detail", ERROR_KEY)

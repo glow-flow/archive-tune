@@ -44,6 +44,7 @@ import moe.rukamori.archivetune.downloads.DownloadedArtworkRepository
 import moe.rukamori.archivetune.extensions.*
 import moe.rukamori.archivetune.gatekeeper.GatekeeperResult
 import moe.rukamori.archivetune.gatekeeper.RunGatekeeperCheckUseCase
+import moe.rukamori.archivetune.innertube.NetworkGatekeeper
 import moe.rukamori.archivetune.innertube.PlaybackAuthState
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.YouTubeLocale
@@ -77,7 +78,6 @@ import java.io.PrintWriter
 import java.io.StringWriter
 import java.net.Proxy
 import java.util.*
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlin.system.exitProcess
 
@@ -109,7 +109,6 @@ class App :
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     @Volatile private var isInitialized = false
-    private val didRunImageCacheTrim = AtomicBoolean(false)
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
@@ -151,6 +150,9 @@ class App :
         } catch (_: Exception) {
         }
 
+        // Fail-open on startup so cold-start playback/auth never hits Connection blocked race;
+        // GatekeeperRepository will still block explicitly if the remote server returns Blocked.
+        NetworkGatekeeper.setConnectionBlocked(false)
         initializeGatekeeper()
         initializeCriticalSync()
         initializeDeferredAsync()
@@ -187,15 +189,10 @@ class App :
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        youtubeiStreamRepository.trimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        ) {
             runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
-        }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            runCatching { SingletonImageLoader.get(this).memoryCache?.clear() }
-            applicationScope.launch(Dispatchers.IO) {
-                runCatching { BotGuardTokenGenerator.onAppBackgrounded() }
-            }
         }
     }
 
@@ -224,7 +221,11 @@ class App :
     }
 
     private fun initializeDeferredAsync() {
-        // Wave 2 Super-Lite: youtubei.js runtime initializes lazily on first stream resolution to save Native Heap
+        applicationScope.launch(Dispatchers.IO) {
+            delay(1_500L)
+            runCatching { youtubeiStreamRepository.preWarm() }
+                .onFailure { if (it is CancellationException) throw it }
+        }
 
         applicationScope.launch(Dispatchers.IO) {
             try {
@@ -313,13 +314,15 @@ class App :
             dataStore.data
                 .map { it.toPlaybackAuthState() }
                 .distinctUntilChanged()
-                .collect { authState ->
+                .collectLatest { authState ->
                     YouTube.authState = authState
                     resolveAudioStream.clear()
                     YTPlayerUtils.clearPlaybackAuthCaches()
                     BotGuardTokenGenerator.invalidateAll()
                     youtubeiStreamRepository.invalidateSessions()
-                    // Wave 2 Super-Lite: BotGuard WebView mints PoToken lazily on first playback to save ~50MB RAM
+                    delay(2_000L)
+                    runCatching { YTPlayerUtils.preWarmYoutubeiPoTokens(authState) }
+                        .onFailure { if (it is CancellationException) throw it }
                 }
         }
 
@@ -411,7 +414,6 @@ class App :
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {
-        val smartTrimmer = dataStore[SmartTrimmerKey] ?: false
         val imageCacheConfig = resolveImageDiskCacheConfig(dataStore[MaxImageCacheSizeKey])
 
         val diskCache =
@@ -420,10 +422,6 @@ class App :
                 .directory(StorageLocationRepository.cacheDirectory(this, StorageFolderKind.IMAGE_CACHE))
                 .maxSizeBytes(imageCacheConfig.maxSizeBytes)
                 .build()
-
-        if (smartTrimmer && imageCacheConfig.policy == CachePolicy.ENABLED && didRunImageCacheTrim.compareAndSet(false, true)) {
-            applicationScope.launch(Dispatchers.IO) { trimImageDiskCache(diskCache) }
-        }
 
         return ImageLoader
             .Builder(this)
@@ -434,7 +432,7 @@ class App :
                     .Builder()
                     .maxSizePercent(this, 0.12)
                     .strongReferencesEnabled(true)
-                    .weakReferencesEnabled(false)
+                    .weakReferencesEnabled(true)
                     .build()
             }
             .diskCache(diskCache)
@@ -444,32 +442,6 @@ class App :
                 add(downloadedArtworkRepository.coilMapper())
             }
             .build()
-    }
-
-    private fun trimImageDiskCache(diskCache: DiskCache) {
-        try {
-            val limitBytes = diskCache.maxSize
-            if (limitBytes <= 0L || limitBytes == Long.MAX_VALUE) return
-
-            val dir = java.io.File(diskCache.directory.toString())
-            if (!dir.exists()) return
-
-            val files =
-                dir
-                    .walkTopDown()
-                    .filter { it.isFile }
-                    .sortedBy { it.lastModified() }
-                    .toList()
-            var currentSize = files.sumOf { it.length() }
-            if (currentSize <= limitBytes) return
-
-            for (file in files) {
-                if (currentSize <= limitBytes) break
-                val size = file.length()
-                if (runCatching { file.delete() }.getOrDefault(false)) currentSize -= size
-            }
-        } catch (_: Exception) {
-        }
     }
 
     companion object {
@@ -482,11 +454,12 @@ class App :
             context: Context,
             clearWebAuthSession: Boolean = true,
         ) {
+            val appContext = context.applicationContext
             if (clearWebAuthSession) {
-                clearPlaybackWebAuthSession(context)
+                clearPlaybackWebAuthSession(appContext)
             }
-            CoroutineScope(Dispatchers.IO).launch {
-                context.dataStore.edit { settings ->
+            App.instance.applicationScope.launch(Dispatchers.IO) {
+                appContext.dataStore.edit { settings ->
                     settings.clearPlaybackAuthSession()
                 }
             }

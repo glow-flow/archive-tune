@@ -10,6 +10,7 @@ package moe.rukamori.archivetune.ui.screens.library
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -143,6 +145,7 @@ fun LibraryPlaylistsScreen(
     var showHidden by rememberSaveable { mutableStateOf(false) }
     var isGridView by rememberSaveable { mutableStateOf(false) }
     var showCreatePlaylistDialog by rememberSaveable { mutableStateOf(false) }
+    var selectedSourceTab by rememberSaveable { mutableStateOf(0) }
 
     val visiblePlaylists =
         remember(playlists, selectedTagIds, filteredPlaylistIds, showHidden) {
@@ -203,7 +206,7 @@ fun LibraryPlaylistsScreen(
     val contentPadding =
         PaddingValues(
             start = LibraryContentHorizontalPadding,
-            top = LibraryHeaderContentPadding + 8.dp,
+            top = 8.dp,
             end = LibraryContentHorizontalPadding,
             bottom = playerAwareBottomPadding,
         )
@@ -301,13 +304,34 @@ fun LibraryPlaylistsScreen(
         }
     }
 
-    LibraryRefreshContainer(
-        state = refreshState,
-        onRefresh = refreshLibrary,
-        onErrorShown = onRefreshErrorShown,
-        modifier = Modifier.fillMaxSize(),
-        indicatorOffset = LibraryPullToRefreshIndicatorOffset,
-    ) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        PlaylistsSourceTabBar(
+            selectedTab = selectedSourceTab,
+            onTabSelected = { selectedSourceTab = it },
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = LibraryContentHorizontalPadding,
+                        top = LibraryHeaderContentPadding + 8.dp,
+                        end = LibraryContentHorizontalPadding,
+                        bottom = 4.dp,
+                    ),
+        )
+
+        if (selectedSourceTab == 1) {
+            LibrarySpotifyPlaylistsScreen(
+                navController = navController,
+                topContentPadding = 8.dp,
+            )
+        } else {
+            LibraryRefreshContainer(
+                state = refreshState,
+                onRefresh = refreshLibrary,
+                onErrorShown = onRefreshErrorShown,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                indicatorOffset = LibraryPullToRefreshIndicatorOffset,
+            ) {
         if (isGridView) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 156.dp),
@@ -423,6 +447,91 @@ fun LibraryPlaylistsScreen(
                 }
             }
         }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistsSourceTabBar(
+    selectedTab: Int,
+    onTabSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier,
+    ) {
+        Row(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            PlaylistsSourceTabItem(
+                label = stringResource(R.string.playlists),
+                iconRes = R.drawable.queue_music,
+                selected = selectedTab == 0,
+                onClick = { onTabSelected(0) },
+                modifier = Modifier.weight(1f),
+            )
+            PlaylistsSourceTabItem(
+                label = stringResource(R.string.palette_spotify_green),
+                iconRes = R.drawable.spotify,
+                selected = selectedTab == 1,
+                onClick = { onTabSelected(1) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistsSourceTabItem(
+    label: String,
+    iconRes: Int,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val containerColor =
+        if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            Color.Transparent
+        }
+    val contentColor =
+        if (selected) {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+
+    Row(
+        modifier =
+            modifier
+                .clip(CircleShape)
+                .background(containerColor)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(18.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

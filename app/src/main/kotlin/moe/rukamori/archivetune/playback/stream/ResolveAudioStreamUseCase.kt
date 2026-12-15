@@ -21,12 +21,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.constants.DataSyncIdKey
 import moe.rukamori.archivetune.innertube.PlaybackAuthState
 import moe.rukamori.archivetune.innertube.YouTube
@@ -41,8 +43,11 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
 import java.io.InterruptedIOException
 import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -138,9 +143,8 @@ class ResolveAudioStreamUseCase
             var preloadsToCancel: List<Deferred<ResolvedAudioStream>> = emptyList()
             val lease =
                 synchronized(inFlightLock) {
-                    cache[key]?.let { cached ->
-                        if (isFresh(cached)) return@synchronized ResolutionLease.Cached(cached)
-                        cache.remove(key, cached)
+                    lookupCached(key)?.let { cached ->
+                        return@synchronized ResolutionLease.Cached(cached)
                     }
 
                     val requestedInFlightKey = InFlightKey(key, priority)
@@ -168,6 +172,7 @@ class ResolveAudioStreamUseCase
                             inFlight.entries
                                 .filter { (inFlightKey, resolution) ->
                                     inFlightKey.priority == StreamResolutionPriority.BACKGROUND &&
+                                        inFlightKey.cacheKey.purpose == StreamPurpose.PLAYBACK &&
                                         resolution.hasOnlyPreloadOwners() &&
                                         !resolution.deferred.isCompleted
                                 }.map { (inFlightKey, resolution) -> inFlightKey to resolution }
@@ -279,8 +284,13 @@ class ResolveAudioStreamUseCase
             )
             val future = scope.future { invoke(request) }
             return try {
-                future.get().also {
+                future.get(RESOLVE_BLOCKING_TIMEOUT_SECONDS, TimeUnit.SECONDS).also {
                     Timber.tag(TAG).d("Resolution delivered elapsedMs=%d", SystemClock.elapsedRealtime() - startedAt)
+                }
+            } catch (throwable: TimeoutException) {
+                future.cancel(true)
+                throw SocketTimeoutException("Stream resolution timed out").apply {
+                    initCause(throwable)
                 }
             } catch (throwable: InterruptedException) {
                 future.cancel(true)
@@ -291,6 +301,11 @@ class ResolveAudioStreamUseCase
             } catch (throwable: ExecutionException) {
                 future.cancel(true)
                 val cause = throwable.cause ?: throwable
+                if (cause is TimeoutCancellationException) {
+                    throw SocketTimeoutException("Stream resolution timed out").apply {
+                        initCause(cause)
+                    }
+                }
                 if (cause is CancellationException) {
                     throw InterruptedIOException("Audio stream resolution was invalidated").apply {
                         initCause(cause)
@@ -354,10 +369,25 @@ class ResolveAudioStreamUseCase
             if (request.allowModules && request.pinnedFormatId == null && moduleAudio.enabled()) {
                 return moduleAudio.peek(request.mediaId, request.moduleMetadata)?.toResolvedAudioStream()
             }
-            val key = request.cacheKey()
-            val resolved = cache[key] ?: return null
-            if (isFresh(resolved)) return resolved
-            cache.remove(key, resolved)
+            return lookupCached(request.cacheKey())
+        }
+
+        private fun lookupCached(key: CacheKey): ResolvedAudioStream? {
+            cache[key]?.let { cached ->
+                if (isFresh(cached)) return cached
+                cache.remove(key, cached)
+            }
+            val pinnedFormatId = key.pinnedFormatId ?: return null
+            val unpinnedKey = key.copy(pinnedFormatId = null)
+            cache[unpinnedKey]?.let { cached ->
+                if (!isFresh(cached)) {
+                    cache.remove(unpinnedKey, cached)
+                    return null
+                }
+                if (cached.formatId == pinnedFormatId) {
+                    return cached
+                }
+            }
             return null
         }
 
@@ -373,46 +403,47 @@ class ResolveAudioStreamUseCase
         private suspend fun resolveUncached(
             request: AudioStreamRequest,
             priority: StreamResolutionPriority,
-        ): ResolvedAudioStream {
-            sessionResetMutex.withLock {
-                if (sessionResetRequired.getAndSet(false)) {
-                    try {
-                        YTPlayerUtils.resetAnonymousFallbackSession()
-                        BotGuardTokenGenerator.invalidateAll()
-                        youtubeiRepository.invalidateSessions()
-                    } catch (failure: Throwable) {
-                        sessionResetRequired.set(true)
-                        throw failure
+        ): ResolvedAudioStream =
+            withTimeout(RESOLVE_UNCACHED_TIMEOUT_MS) {
+                sessionResetMutex.withLock {
+                    if (sessionResetRequired.getAndSet(false)) {
+                        try {
+                            YTPlayerUtils.resetAnonymousFallbackSession()
+                            BotGuardTokenGenerator.invalidateAll()
+                            youtubeiRepository.invalidateSessions()
+                        } catch (failure: Throwable) {
+                            sessionResetRequired.set(true)
+                            throw failure
+                        }
                     }
                 }
-            }
-            return try {
-                resolveWithAuth(request, priority)
-            } catch (failure: Exception) {
-                if (failure is CancellationException) throw failure
-                val rejectedLogin = failure is YTPlayerUtils.InvalidPlaybackLoginContextException ||
-                    failure is YoutubeiException && failure.kind == YoutubeiFailureKind.HTTP &&
-                    failure.httpStatus in setOf(401, 403)
-                val accountWithoutDirectStream =
-                    failure is YTPlayerUtils.BadStreamPlayerResponseException &&
-                        (failure.cause as? YoutubeiException)?.kind == YoutubeiFailureKind.NO_FORMAT
-                if (!request.authState.hasLoginCookie || !rejectedLogin && !accountWithoutDirectStream) throw failure
                 try {
-                    resolveWithAuth(request.copy(authState = PlaybackAuthState.EMPTY), priority)
-                } catch (anonymousFailure: Exception) {
-                    if (anonymousFailure is CancellationException) throw anonymousFailure
-                    YTPlayerUtils.resetAnonymousFallbackSession()
-                    if (anonymousFailure is YTPlayerUtils.LoginRequiredForPlaybackException ||
-                        anonymousFailure is YTPlayerUtils.BadStreamPlayerResponseException
-                    ) {
-                        failure.addSuppressed(anonymousFailure)
-                        throw failure
+                    resolveWithAuth(request, priority)
+                } catch (failure: Exception) {
+                    if (failure is CancellationException) throw failure
+                    val rejectedLogin = failure is YTPlayerUtils.InvalidPlaybackLoginContextException ||
+                        failure is YoutubeiException && failure.kind == YoutubeiFailureKind.HTTP &&
+                        failure.httpStatus in setOf(401, 403)
+                    val accountWithoutDirectStream =
+                        failure is YTPlayerUtils.BadStreamPlayerResponseException &&
+                            (failure.cause as? YoutubeiException)?.kind == YoutubeiFailureKind.NO_FORMAT
+                    if (!request.authState.hasLoginCookie || !rejectedLogin && !accountWithoutDirectStream) throw failure
+                    try {
+                        resolveWithAuth(request.copy(authState = PlaybackAuthState.EMPTY), priority)
+                    } catch (anonymousFailure: Exception) {
+                        if (anonymousFailure is CancellationException) throw anonymousFailure
+                        YTPlayerUtils.resetAnonymousFallbackSession()
+                        if (anonymousFailure is YTPlayerUtils.LoginRequiredForPlaybackException ||
+                            anonymousFailure is YTPlayerUtils.BadStreamPlayerResponseException
+                        ) {
+                            failure.addSuppressed(anonymousFailure)
+                            throw failure
+                        }
+                        anonymousFailure.addSuppressed(failure)
+                        throw anonymousFailure
                     }
-                    anonymousFailure.addSuppressed(failure)
-                    throw anonymousFailure
                 }
             }
-        }
 
         private suspend fun resolveWithAuth(
             request: AudioStreamRequest,
@@ -554,5 +585,7 @@ class ResolveAudioStreamUseCase
             const val TAG = "AudioStreamResolver"
             const val STREAM_EXPIRY_SAFETY_MS = 60_000L
             const val MAX_CACHE_ENTRIES = 256
+            const val RESOLVE_BLOCKING_TIMEOUT_SECONDS = 15L
+            const val RESOLVE_UNCACHED_TIMEOUT_MS = 12_000L
         }
     }

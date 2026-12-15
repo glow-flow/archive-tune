@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import moe.rukamori.archivetune.constants.AutoPlaylistSongSortDescendingKey
 import moe.rukamori.archivetune.constants.AutoPlaylistSongSortType
 import moe.rukamori.archivetune.constants.AutoPlaylistSongSortTypeKey
@@ -79,13 +81,17 @@ class AutoPlaylistViewModel
                     }
                 }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
+        private val reorderMutex = Mutex()
+
         fun reorderLikedSongs(orderedSongIds: List<String>) {
             if (playlist != "liked" || orderedSongIds.isEmpty()) return
             viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    database.reorderLikedSongs(orderedSongIds)
-                } catch (e: Exception) {
-                    reportException(e)
+                reorderMutex.withLock {
+                    try {
+                        database.reorderLikedSongs(orderedSongIds)
+                    } catch (e: Exception) {
+                        reportException(e)
+                    }
                 }
             }
         }

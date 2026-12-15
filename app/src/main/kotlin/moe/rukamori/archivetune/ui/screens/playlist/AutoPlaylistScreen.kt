@@ -44,10 +44,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -78,6 +78,7 @@ import moe.rukamori.archivetune.constants.AutoPlaylistSongSortType
 import moe.rukamori.archivetune.constants.AutoPlaylistSongSortTypeKey
 import moe.rukamori.archivetune.constants.PlaylistEditLockKey
 import moe.rukamori.archivetune.constants.YtmSyncKey
+import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.extensions.move
 import moe.rukamori.archivetune.extensions.toMediaItem
 import sh.calvin.reorderable.ReorderableItem
@@ -157,10 +158,7 @@ fun AutoPlaylistScreen(
             else -> PlaylistType.OTHER
         }
 
-    val wrappedSongs =
-        remember(songs) {
-            songs.map { item -> ItemWrapper(item) }.toMutableStateList()
-        }
+    val wrappedSongs = remember { mutableStateListOf<ItemWrapper<Song>>() }
 
     var selection by remember { mutableStateOf(false) }
     val selectedCount by remember(wrappedSongs) {
@@ -282,8 +280,8 @@ fun AutoPlaylistScreen(
         )
     }
 
-    val filteredSongs =
-        remember(wrappedSongs, query) {
+    val filteredSongs by remember(query) {
+        derivedStateOf {
             val searchQuery = query.text.trim()
             if (searchQuery.isEmpty()) {
                 wrappedSongs
@@ -295,6 +293,7 @@ fun AutoPlaylistScreen(
                 }
             }
         }
+    }
 
     val lazyListState = rememberLazyListState()
     val immersiveColors = rememberImmersiveDetailColors(songs.firstOrNull()?.song?.thumbnailUrl)
@@ -318,6 +317,7 @@ fun AutoPlaylistScreen(
     }
 
     var dragMoved by remember { mutableStateOf(false) }
+    var pendingSongsSync by remember { mutableStateOf(false) }
     val reorderableState =
         rememberReorderableLazyListState(
             lazyListState = lazyListState,
@@ -333,10 +333,37 @@ fun AutoPlaylistScreen(
             }
         }
 
+    LaunchedEffect(songs) {
+        if (reorderableState.isAnyItemDragging) {
+            pendingSongsSync = true
+        } else {
+            pendingSongsSync = false
+            val selectedIds = wrappedSongs.filter { it.isSelected }.mapTo(hashSetOf()) { it.item.id }
+            wrappedSongs.clear()
+            wrappedSongs.addAll(
+                songs.map { item ->
+                    ItemWrapper(item).apply { isSelected = item.id in selectedIds }
+                },
+            )
+        }
+    }
+
     LaunchedEffect(reorderableState.isAnyItemDragging) {
-        if (!reorderableState.isAnyItemDragging && dragMoved) {
-            dragMoved = false
-            viewModel.reorderLikedSongs(wrappedSongs.map { it.item.song.id })
+        if (!reorderableState.isAnyItemDragging) {
+            if (dragMoved) {
+                dragMoved = false
+                pendingSongsSync = false
+                viewModel.reorderLikedSongs(wrappedSongs.map { it.item.song.id })
+            } else if (pendingSongsSync) {
+                pendingSongsSync = false
+                val selectedIds = wrappedSongs.filter { it.isSelected }.mapTo(hashSetOf()) { it.item.id }
+                wrappedSongs.clear()
+                wrappedSongs.addAll(
+                    songs.map { item ->
+                        ItemWrapper(item).apply { isSelected = item.id in selectedIds }
+                    },
+                )
+            }
         }
     }
 

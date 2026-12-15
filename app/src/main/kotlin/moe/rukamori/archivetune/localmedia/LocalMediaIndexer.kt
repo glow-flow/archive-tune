@@ -22,6 +22,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 
 @Singleton
@@ -34,8 +35,12 @@ class LocalMediaIndexer @Inject constructor(
             val missing = findAudioFiles().filter { it.absolutePath !in indexed }.map(File::getAbsolutePath)
             if (missing.isEmpty()) return@withContext
             currentCoroutineContext().ensureActive()
-            val failed = scan(missing)
-            if (failed > 0) Timber.tag(LogTag).w("MediaStore did not index %d of %d audio files", failed, missing.size)
+            val failed = withTimeoutOrNull(ScanTimeoutMs) { scan(missing) }
+            if (failed == null) {
+                Timber.tag(LogTag).w("MediaStore scan timed out after %d ms for %d audio files", ScanTimeoutMs, missing.size)
+            } else if (failed > 0) {
+                Timber.tag(LogTag).w("MediaStore did not index %d of %d audio files", failed, missing.size)
+            }
         }
     }
 
@@ -61,12 +66,11 @@ class LocalMediaIndexer @Inject constructor(
     @Suppress("DEPRECATION")
     private suspend fun findAudioFiles(): List<File> {
         val root = Environment.getExternalStorageDirectory()
-        val androidDataDirectory = File(root, "Android/data")
-        val androidObbDirectory = File(root, "Android/obb")
+        val skippedDirectories = SkippedTopLevelDirs.mapTo(HashSet()) { File(root, it) }
         val files = mutableListOf<File>()
         root.walkTopDown()
             .onEnter { directory ->
-                directory != androidDataDirectory && directory != androidObbDirectory &&
+                directory !in skippedDirectories &&
                     (directory == root || !directory.name.startsWith('.')) &&
                     !File(directory, NoMediaFileName).exists()
             }
@@ -94,5 +98,7 @@ class LocalMediaIndexer @Inject constructor(
     private companion object {
         const val LogTag = "LocalMediaIndexer"
         const val NoMediaFileName = ".nomedia"
+        const val ScanTimeoutMs = 30_000L
+        val SkippedTopLevelDirs = setOf("Android", "DCIM", "Pictures", "Movies")
     }
 }

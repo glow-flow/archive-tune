@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.constants.ShowSpotifyPlaylistsKey
 import moe.rukamori.archivetune.constants.SpotifyAccessTokenExpiresAtKey
 import moe.rukamori.archivetune.constants.SpotifyAccessTokenKey
 import moe.rukamori.archivetune.constants.SpotifyAccountAvatarUrlKey
@@ -30,7 +31,6 @@ import moe.rukamori.archivetune.constants.SpotifyLibraryPlaylistsCacheKey
 import moe.rukamori.archivetune.constants.SpotifySpDcKey
 import moe.rukamori.archivetune.constants.SpotifySpKeyKey
 import moe.rukamori.archivetune.spotify.models.SpotifyPlaylist
-import moe.rukamori.archivetune.spotify.models.SpotifyPlaylistTracksRef
 import moe.rukamori.archivetune.spotify.models.SpotifyTrack
 import moe.rukamori.archivetune.utils.clearWebAuthSession
 import moe.rukamori.archivetune.utils.dataStore
@@ -127,6 +127,7 @@ class SpotifyLibraryRepository
                     credentialsChanged =
                         prefs[SpotifySpDcKey] != spDc || prefs[SpotifySpKeyKey].orEmpty() != spKey
                     prefs[SpotifySpDcKey] = spDc
+                    prefs[ShowSpotifyPlaylistsKey] = true
                     prefs.remove(SpotifyLibraryPlaylistsCacheKey)
                     if (spKey.isNotBlank()) {
                         prefs[SpotifySpKeyKey] = spKey
@@ -175,7 +176,6 @@ class SpotifyLibraryRepository
                 _errorMessage.value = null
                 try {
                     ensureAuthenticated()
-                    refreshProfile()
                     val loaded = fetchAllPlaylists()
                     _playlists.value = loaded
                     context.dataStore.edit { prefs ->
@@ -336,16 +336,7 @@ class SpotifyLibraryRepository
                         Spotify.myPlaylists(limit = limit, offset = offset).getOrThrow()
                     }
                 if (page.items.isNotEmpty()) {
-                    playlists +=
-                        page.items.map { playlist ->
-                            if (playlist.tracks?.total != null) {
-                                playlist
-                            } else {
-                                playlistTrackCount(playlist.id)
-                                    ?.let { playlist.copy(tracks = SpotifyPlaylistTracksRef(total = it)) }
-                                    ?: playlist
-                            }
-                        }
+                    playlists += page.items
                 }
                 offset += limit
                 if (offset >= page.total || page.items.isEmpty()) break
@@ -353,23 +344,6 @@ class SpotifyLibraryRepository
 
             return playlists
         }
-
-        private suspend fun playlistTrackCount(playlistId: String): Int? =
-            try {
-                spotifyCallWithTokenRetry {
-                    Spotify
-                        .playlistTracks(
-                            playlistId = playlistId,
-                            limit = 1,
-                            offset = 0,
-                        ).getOrThrow()
-                }.total
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                reportException(error)
-                null
-            }
 
         private suspend fun <T> spotifyCallWithTokenRetry(block: suspend () -> T): T =
             Spotify.accessToken.let { rejectedAccessToken ->

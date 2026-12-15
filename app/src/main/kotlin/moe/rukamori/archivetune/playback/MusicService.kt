@@ -92,6 +92,8 @@ import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.session.CommandButton
 import androidx.media3.session.MediaLibraryService
@@ -430,6 +432,10 @@ class MusicService :
     lateinit var bitPerfectOutput: BitPerfectOutput
 
     private var playbackPreloadConfiguration: PlaybackPreloadConfiguration? = null
+    private var lastPreloadNextMediaId: String? = null
+    private var debouncedQueueSaveJob: Job? = null
+    @Volatile
+    private var listenBrainzEnabled = false
 
     private lateinit var audioManager: AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -502,8 +508,8 @@ class MusicService :
             .Builder()
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request()
                 val host = request.url.host
@@ -1511,32 +1517,12 @@ class MusicService :
             }
         }
 
-        combine(
-            currentMediaMetadata.distinctUntilChangedBy { it?.id },
-            dataStore.data.map { it[ShowLyricsKey] ?: false }.distinctUntilChanged(),
-        ) { mediaMetadata, showLyrics ->
-            mediaMetadata to showLyrics
-        }.collectLatest(ioScope) { (mediaMetadata, showLyrics) ->
-            if (showLyrics && mediaMetadata != null && !mediaMetadata.isPodcast && database
-                    .lyrics(mediaMetadata.id)
-                    .first()
-                    .needsRemoteFetch()
-            ) {
-                val fetched = lyricsHelper.getLyrics(mediaMetadata)
-                if (fetched.isConclusive) {
-                    database.query {
-                        saveFetchedLyrics(
-                            id = mediaMetadata.id,
-                            lyrics = fetched.lyrics,
-                            provider = fetched.providerName,
-                            providerUrl = fetched.providerUrl,
-                            providerAuthor = fetched.author,
-                            providerAuthorUrl = fetched.authorUrl,
-                        )
-                    }
-                }
+        dataStore.data
+            .map { it[ListenBrainzEnabledKey] ?: false }
+            .distinctUntilChanged()
+            .collectLatest(scope) { enabled ->
+                listenBrainzEnabled = enabled
             }
-        }
 
         combine(
             dataStore.data.map { it[SkipSilenceKey] ?: false },
@@ -1696,7 +1682,7 @@ class MusicService :
             }
 
         dataStore.data
-            .map { it[DiscordTokenKey] to (it[EnableDiscordRPCKey] ?: true) }
+            .map { it[DiscordTokenKey] to (it[EnableDiscordRPCKey] ?: false) }
             .debounce(300)
             .distinctUntilChanged()
             .collectLatest(scope) { (key, enabled) ->
@@ -2028,7 +2014,7 @@ class MusicService :
         try {
             ensureDiscordSyncFresh(request.epoch)
 
-            val enabled = dataStore.get(EnableDiscordRPCKey, true)
+            val enabled = dataStore.get(EnableDiscordRPCKey, false)
             val token = dataStore.get(DiscordTokenKey, "")
             val hasToken = token.isNotBlank()
             val showWhenPaused = dataStore.get(DiscordShowWhenPausedKey, false)
@@ -2549,7 +2535,7 @@ class MusicService :
         // Launch in scope to avoid blocking
         scope.launch {
             // Don't start if Discord RPC is disabled in settings
-            if (!dataStore.get(EnableDiscordRPCKey, true)) {
+            if (!dataStore.get(EnableDiscordRPCKey, false)) {
                 if (DiscordPresenceManager.isRunning()) {
                     Timber.tag("MusicService").d("Discord RPC disabled → stopping presence manager")
                     try {
@@ -7143,12 +7129,7 @@ class MusicService :
             scrobbleManager?.onSongStart(player.currentMetadata, duration = player.duration)
         }
 
-        scope.launch {
-            val shouldSave = withContext(Dispatchers.IO) { dataStore.get(PersistentQueueKey, true) }
-            if (shouldSave) {
-                saveQueueToDisk()
-            }
-        }
+        scheduleDebouncedQueueSave()
         ensurePresenceManager()
         scheduleCrossfade()
     }
@@ -7215,6 +7196,10 @@ class MusicService :
                 onInfiniteQueueEnabled()
             }
         } else if (playbackState == Player.STATE_READY) {
+            player.currentMediaItem?.let { item ->
+                cacheBypassMediaIds.remove(item.mediaId)
+                item.localConfiguration?.customCacheKey?.let(cacheBypassMediaIds::remove)
+            }
             scheduleCrossfade()
         }
 
@@ -7250,7 +7235,15 @@ class MusicService :
 
     private fun updateNextStreamPreload() {
         val configuration = playbackPreloadConfiguration
-        if (configuration == null || !configuration.enabled || player.playbackState != Player.STATE_READY) {
+        if (configuration == null || !configuration.enabled) {
+            lastPreloadNextMediaId = null
+            nextStreamPreloader.cancel()
+            return
+        }
+
+        val playbackState = player.playbackState
+        if (playbackState != Player.STATE_READY && playbackState != Player.STATE_BUFFERING) {
+            lastPreloadNextMediaId = null
             nextStreamPreloader.cancel()
             return
         }
@@ -7260,6 +7253,7 @@ class MusicService :
             nextMediaItemIndex == player.currentMediaItemIndex ||
             nextMediaItemIndex !in 0 until player.mediaItemCount
         ) {
+            lastPreloadNextMediaId = null
             nextStreamPreloader.cancel()
             return
         }
@@ -7281,17 +7275,28 @@ class MusicService :
             nextUri == null ||
             nextUri.shouldBypassYouTubeResolver()
         ) {
+            lastPreloadNextMediaId = null
             nextStreamPreloader.cancel()
             return
         }
 
+        if (playbackState == Player.STATE_BUFFERING) {
+            if (nextMediaId != lastPreloadNextMediaId) {
+                lastPreloadNextMediaId = null
+                nextStreamPreloader.cancel()
+            }
+            return
+        }
+
+        lastPreloadNextMediaId = nextMediaId
+        val lowDataModeActive = isLowDataModeActive()
         nextStreamPreloader.updateTarget(
             request =
                 AudioStreamRequest(
                     mediaId = nextMediaId,
                     playlistId = null,
-                    quality = configuration.quality,
-                    networkMetered = false,
+                    quality = if (lowDataModeActive) AudioQuality.LOW else configuration.quality,
+                    networkMetered = lowDataModeActive,
                     purpose = StreamPurpose.PLAYBACK,
                     authState = configuration.authState,
                     pinnedFormatId = null,
@@ -7440,44 +7445,46 @@ class MusicService :
                 reason = "timeline_or_position_discontinuity",
                 force = true,
             )
-            val currentMediaId = player.currentMediaItem?.mediaId
-            val currentMetadata = player.currentMetadata
-            val currentDuration = player.duration
-            val currentPosition = player.currentPosition
-            scope.launch {
-                try {
-                    if (currentMetadata?.isPodcast == true) return@launch
-                    val song = if (currentMediaId != null) withContext(Dispatchers.IO) { database.song(currentMediaId).first() } else null
-                    val finalSong =
-                        resolvePresenceSong(
-                            dbSong = song,
-                            mediaMetadata = currentMetadata,
-                            durationMs = currentDuration,
-                        ) ?: return@launch
+            if (listenBrainzEnabled) {
+                val currentMediaId = player.currentMediaItem?.mediaId
+                val currentMetadata = player.currentMetadata
+                val currentDuration = player.duration
+                val currentPosition = player.currentPosition
+                scope.launch {
                     try {
-                        val lbEnabled = dataStore.get(ListenBrainzEnabledKey, false)
-                        val lbToken = dataStore.get(ListenBrainzTokenKey, "")
-                        val historyPaused = dataStore.get(PauseListenHistoryKey, false)
-                        if (lbEnabled && !lbToken.isNullOrBlank() && !historyPaused) {
-                            scope.launch(Dispatchers.IO) {
-                                try {
-                                    ListenBrainzManager.submitPlayingNow(
-                                        this@MusicService,
-                                        lbToken,
-                                        finalSong,
-                                        currentPosition,
-                                    )
-                                } catch (ie: Exception) {
-                                    Timber.tag("MusicService").v(ie, "ListenBrainz playing_now submit failed on transition")
+                        if (currentMetadata?.isPodcast == true) return@launch
+                        val song = if (currentMediaId != null) withContext(Dispatchers.IO) { database.song(currentMediaId).first() } else null
+                        val finalSong =
+                            resolvePresenceSong(
+                                dbSong = song,
+                                mediaMetadata = currentMetadata,
+                                durationMs = currentDuration,
+                            ) ?: return@launch
+                        try {
+                            val lbEnabled = dataStore.get(ListenBrainzEnabledKey, false)
+                            val lbToken = dataStore.get(ListenBrainzTokenKey, "")
+                            val historyPaused = dataStore.get(PauseListenHistoryKey, false)
+                            if (lbEnabled && !lbToken.isNullOrBlank() && !historyPaused) {
+                                scope.launch(Dispatchers.IO) {
+                                    try {
+                                        ListenBrainzManager.submitPlayingNow(
+                                            this@MusicService,
+                                            lbToken,
+                                            finalSong,
+                                            currentPosition,
+                                        )
+                                    } catch (ie: Exception) {
+                                        Timber.tag("MusicService").v(ie, "ListenBrainz playing_now submit failed on transition")
+                                    }
                                 }
                             }
-                        }
 
-                        // Last.fm now playing - handled by ScrobbleManager
-                    } catch (_: Exception) {
+                            // Last.fm now playing - handled by ScrobbleManager
+                        } catch (_: Exception) {
+                        }
+                    } catch (e: Exception) {
+                        Timber.tag("MusicService").v(e, "timeline/position follow-up work failed")
                     }
-                } catch (e: Exception) {
-                    Timber.tag("MusicService").v(e, "timeline/position follow-up work failed")
                 }
             }
         }
@@ -7500,52 +7507,53 @@ class MusicService :
                 reason = "is_playing_or_media_item_transition",
                 force = true,
             )
-            // Capture player state on Main thread
-            val currentMediaId = player.currentMediaItem?.mediaId
-            val currentMetadata = player.currentMetadata
-            val currentPosition = player.currentPosition
-            val currentDuration = player.duration
-            val isPlaying = player.isPlaying
+            if (listenBrainzEnabled) {
+                // Capture player state on Main thread
+                val currentMediaId = player.currentMediaItem?.mediaId
+                val currentMetadata = player.currentMetadata
+                val currentPosition = player.currentPosition
+                val currentDuration = player.duration
 
-            scope.launch {
-                try {
-                    if (currentMetadata?.isPodcast == true) return@launch
-                    val song =
-                        if (currentMediaId !=
-                            null
-                        ) {
-                            withContext(Dispatchers.IO) { database.song(currentMediaId).first() }
-                        } else {
-                            null
-                        }
-                    val finalSong =
-                        resolvePresenceSong(
-                            dbSong = song,
-                            mediaMetadata = currentMetadata,
-                            durationMs = currentDuration,
-                        ) ?: return@launch
+                scope.launch {
                     try {
-                        val lbEnabled = withContext(Dispatchers.IO) { dataStore.get(ListenBrainzEnabledKey, false) }
-                        val lbToken = withContext(Dispatchers.IO) { dataStore.get(ListenBrainzTokenKey, "") }
-                        val historyPaused = withContext(Dispatchers.IO) { dataStore.get(PauseListenHistoryKey, false) }
-                        if (lbEnabled && !lbToken.isNullOrBlank() && !historyPaused) {
-                            scope.launch(Dispatchers.IO) {
-                                try {
-                                    ListenBrainzManager.submitPlayingNow(this@MusicService, lbToken, finalSong, currentPosition)
-                                } catch (ie: Exception) {
-                                    Timber
-                                        .tag(
-                                            "MusicService",
-                                        ).v(ie, "ListenBrainz playing_now submit failed for isPlaying/mediaTransition")
+                        if (currentMetadata?.isPodcast == true) return@launch
+                        val song =
+                            if (currentMediaId !=
+                                null
+                            ) {
+                                withContext(Dispatchers.IO) { database.song(currentMediaId).first() }
+                            } else {
+                                null
+                            }
+                        val finalSong =
+                            resolvePresenceSong(
+                                dbSong = song,
+                                mediaMetadata = currentMetadata,
+                                durationMs = currentDuration,
+                            ) ?: return@launch
+                        try {
+                            val lbEnabled = withContext(Dispatchers.IO) { dataStore.get(ListenBrainzEnabledKey, false) }
+                            val lbToken = withContext(Dispatchers.IO) { dataStore.get(ListenBrainzTokenKey, "") }
+                            val historyPaused = withContext(Dispatchers.IO) { dataStore.get(PauseListenHistoryKey, false) }
+                            if (lbEnabled && !lbToken.isNullOrBlank() && !historyPaused) {
+                                scope.launch(Dispatchers.IO) {
+                                    try {
+                                        ListenBrainzManager.submitPlayingNow(this@MusicService, lbToken, finalSong, currentPosition)
+                                    } catch (ie: Exception) {
+                                        Timber
+                                            .tag(
+                                                "MusicService",
+                                            ).v(ie, "ListenBrainz playing_now submit failed for isPlaying/mediaTransition")
+                                    }
                                 }
                             }
-                        }
 
-                        // Last.fm now playing - handled by ScrobbleManager
-                    } catch (_: Exception) {
+                            // Last.fm now playing - handled by ScrobbleManager
+                        } catch (_: Exception) {
+                        }
+                    } catch (e: Exception) {
+                        Timber.tag("MusicService").v(e, "isPlaying/mediaTransition follow-up work failed")
                     }
-                } catch (e: Exception) {
-                    Timber.tag("MusicService").v(e, "isPlaying/mediaTransition follow-up work failed")
                 }
             }
         }
@@ -7559,11 +7567,7 @@ class MusicService :
 
         // Persist queue on play/pause so a force-stop right after pausing still restores the correct position
         if (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) && player.mediaItemCount > 0) {
-            scope.launch(SilentHandler) {
-                if (withContext(Dispatchers.IO) { dataStore.get(PersistentQueueKey, true) }) {
-                    saveQueueToDisk()
-                }
-            }
+            scheduleDebouncedQueueSave()
         }
     }
 
@@ -7904,8 +7908,17 @@ class MusicService :
         }
 
         if (!isLocalMedia && !isFullyDownloadedMedia && YTPlayerUtils.isBotDetectionException(error)) {
+            val recoverySnapshot = capturePlaybackRecoverySnapshot()
             resolveAudioStream.invalidate(currentMediaId)
+            resolveAudioStream.invalidateSession()
             YTPlayerUtils.invalidateCachedStreamUrls(currentMediaId)
+            if (playbackStreamRecoveryTracker.registerRetryAttempt(currentMediaId)) {
+                Timber.tag("MusicService").i(
+                    "Retrying playback for %s after bot-detection session invalidation",
+                    currentMediaId,
+                )
+                if (preparePlaybackFromSnapshot(recoverySnapshot)) return
+            }
         }
 
         if (!isLocalMedia && !isFullyDownloadedMedia && YTPlayerUtils.isBadStreamPlayerResponseException(error)) {
@@ -8252,7 +8265,9 @@ class MusicService :
             if (resolvedContentLength > 0L) {
                 ContentMetadataMutations.setContentLength(mutations, resolvedContentLength)
             }
-            playerCache.applyContentMetadataMutations(mediaId, mutations)
+            scope.launch(Dispatchers.IO) {
+                runCatching { playerCache.applyContentMetadataMutations(mediaId, mutations) }
+            }
         }
 
         Timber
@@ -8288,10 +8303,12 @@ class MusicService :
             }
         }
 
-        database.query {
-            upsert(
-                formatEntity,
-            )
+        scope.launch(Dispatchers.IO) {
+            database.query {
+                upsert(
+                    formatEntity,
+                )
+            }
         }
         scope.launch(Dispatchers.IO) { recoverSong(mediaId, nonNullPlayback) }
 
@@ -8339,7 +8356,26 @@ class MusicService :
 
     private fun createMediaSourceFactory(): androidx.media3.exoplayer.source.MediaSource.Factory =
         ModuleMediaSourceFactory(
-            delegate = DefaultMediaSourceFactory(createDataSourceFactory(), DefaultExtractorsFactory()),
+            delegate =
+                DefaultMediaSourceFactory(createDataSourceFactory(), DefaultExtractorsFactory())
+                    .setLoadErrorHandlingPolicy(
+                        object : DefaultLoadErrorHandlingPolicy() {
+                            override fun getRetryDelayMsFor(
+                                loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+                            ): Long {
+                                var cause: Throwable? = loadErrorInfo.exception
+                                while (cause != null) {
+                                    if (cause is HttpDataSource.InvalidResponseCodeException) {
+                                        when (cause.responseCode) {
+                                            403, 404, 410, 416 -> return C.TIME_UNSET
+                                        }
+                                    }
+                                    cause = cause.cause
+                                }
+                                return super.getRetryDelayMsFor(loadErrorInfo)
+                            }
+                        },
+                    ),
             resolver = moduleAudio,
             bindings = moduleBindings,
             storage = moduleStorage,
@@ -8478,7 +8514,8 @@ class MusicService :
                 PRIMARY_MAX_BUFFER_MS,
                 PRIMARY_BUFFER_FOR_PLAYBACK_MS,
                 PRIMARY_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
-            ).setPrioritizeTimeOverSizeThresholds(true)
+            ).setBackBuffer(15_000, false)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
     private fun createRenderersFactory() =
@@ -8859,63 +8896,98 @@ class MusicService :
         )
     }
 
+    private fun scheduleDebouncedQueueSave(delayMs: Long = 2_000L) {
+        debouncedQueueSaveJob?.cancel()
+        debouncedQueueSaveJob =
+            scope.launch(SilentHandler) {
+                delay(delayMs)
+                if (withContext(Dispatchers.IO) { dataStore.get(PersistentQueueKey, true) }) {
+                    saveQueueToDisk()
+                }
+            }
+    }
+
+    private fun captureQueueSnapshotForPersistence(
+        saveGeneration: Long,
+    ): Pair<moe.rukamori.archivetune.models.PersistQueue, PersistPlayerState>? {
+        if (
+            saveGeneration != persistentSaveGeneration.get() ||
+            isRestoringPersistentState ||
+            isHydratingRestoredQueue
+        ) {
+            return null
+        }
+
+        val entrySnapshot = player.mediaItems.mapNotNull { item -> item.toPersistableMetadata()?.let { it to item } }
+        val mediaItemsSnapshot = entrySnapshot.map { it.first }
+        if (mediaItemsSnapshot.isEmpty()) return null
+
+        val currentMediaItemIndex = player.currentMediaItemIndex
+        val currentPosition = player.currentPosition
+        val persistQueue =
+            currentQueue.toPersistQueue(
+                title = queueTitle,
+                items = mediaItemsSnapshot,
+                mediaItemIndex = currentMediaItemIndex,
+                position = currentPosition,
+            ).copy(
+                entryMetadata = entrySnapshot.map { (_, item) ->
+                    moe.rukamori.archivetune.models.PersistQueueEntry(item.queueEntryId ?: java.util.UUID.randomUUID().toString(), item.isQueueRecommendation)
+                },
+                recommendationData = recommendationQueue?.let { queue ->
+                    moe.rukamori.archivetune.models.QueueData.YouTubeData(
+                        videoId = queue.endpoint.videoId,
+                        playlistId = queue.endpoint.playlistId,
+                        endpointParams = queue.endpoint.params,
+                        followAutomixPreview = queue.followAutomixPreview,
+                        continuation = queue.continuation,
+                    )
+                },
+            )
+        val persistPlayerState =
+            PersistPlayerState(
+                playWhenReady = player.playWhenReady,
+                repeatMode = player.repeatMode,
+                shuffleModeEnabled = player.shuffleModeEnabled,
+                volume = playerVolume.value,
+                currentPosition = currentPosition,
+                currentMediaItemIndex = currentMediaItemIndex,
+                playbackState = player.playbackState,
+            )
+
+        return persistQueue to persistPlayerState
+    }
+
+    private fun writeQueueSnapshotToDisk(
+        saveGeneration: Long,
+        snapshot: Pair<moe.rukamori.archivetune.models.PersistQueue, PersistPlayerState>,
+    ) {
+        if (saveGeneration != persistentSaveGeneration.get()) return
+        writePersistentObject(PERSISTENT_QUEUE_FILE, snapshot.first)
+        if (saveGeneration != persistentSaveGeneration.get()) return
+        writePersistentObject(PERSISTENT_PLAYER_STATE_FILE, snapshot.second)
+    }
+
+    private fun persistQueueSnapshotAsync() {
+        if (player.mediaItemCount <= 0) return
+        val saveGeneration = persistentSaveGeneration.get()
+        val snapshot = captureQueueSnapshotForPersistence(saveGeneration) ?: return
+        CoroutineScope(Dispatchers.IO).launch(SilentHandler) {
+            if (dataStore.get(PersistentQueueKey, true)) {
+                writeQueueSnapshotToDisk(saveGeneration, snapshot)
+            }
+        }
+    }
+
     private suspend fun saveQueueToDisk() {
         val saveGeneration = persistentSaveGeneration.get()
         val snapshot =
             withContext(Dispatchers.Main.immediate) {
-                if (
-                    saveGeneration != persistentSaveGeneration.get() ||
-                    isRestoringPersistentState ||
-                    isHydratingRestoredQueue
-                ) {
-                    return@withContext null
-                }
-
-                val entrySnapshot = player.mediaItems.mapNotNull { item -> item.toPersistableMetadata()?.let { it to item } }
-                val mediaItemsSnapshot = entrySnapshot.map { it.first }
-                if (mediaItemsSnapshot.isEmpty()) return@withContext null
-
-                val currentMediaItemIndex = player.currentMediaItemIndex
-                val currentPosition = player.currentPosition
-                val persistQueue =
-                    currentQueue.toPersistQueue(
-                        title = queueTitle,
-                        items = mediaItemsSnapshot,
-                        mediaItemIndex = currentMediaItemIndex,
-                        position = currentPosition,
-                    ).copy(
-                        entryMetadata = entrySnapshot.map { (_, item) ->
-                            moe.rukamori.archivetune.models.PersistQueueEntry(item.queueEntryId ?: java.util.UUID.randomUUID().toString(), item.isQueueRecommendation)
-                        },
-                        recommendationData = recommendationQueue?.let { queue ->
-                            moe.rukamori.archivetune.models.QueueData.YouTubeData(
-                                videoId = queue.endpoint.videoId,
-                                playlistId = queue.endpoint.playlistId,
-                                endpointParams = queue.endpoint.params,
-                                followAutomixPreview = queue.followAutomixPreview,
-                                continuation = queue.continuation,
-                            )
-                        },
-                    )
-                val persistPlayerState =
-                    PersistPlayerState(
-                        playWhenReady = player.playWhenReady,
-                        repeatMode = player.repeatMode,
-                        shuffleModeEnabled = player.shuffleModeEnabled,
-                        volume = playerVolume.value,
-                        currentPosition = currentPosition,
-                        currentMediaItemIndex = currentMediaItemIndex,
-                        playbackState = player.playbackState,
-                    )
-
-                persistQueue to persistPlayerState
+                captureQueueSnapshotForPersistence(saveGeneration)
             } ?: return
 
         withContext(Dispatchers.IO) {
-            if (saveGeneration != persistentSaveGeneration.get()) return@withContext
-            writePersistentObject(PERSISTENT_QUEUE_FILE, snapshot.first)
-            if (saveGeneration != persistentSaveGeneration.get()) return@withContext
-            writePersistentObject(PERSISTENT_PLAYER_STATE_FILE, snapshot.second)
+            writeQueueSnapshotToDisk(saveGeneration, snapshot)
         }
     }
 
@@ -8929,6 +9001,8 @@ class MusicService :
             force = true,
         )
         super.onDestroy()
+        debouncedQueueSaveJob?.cancel()
+        debouncedQueueSaveJob = null
         playbackErrorRecoveryJob?.cancel()
         effectiveVolumeRampJob?.cancel()
         effectiveVolumeRampJob = null
@@ -8954,11 +9028,7 @@ class MusicService :
         } catch (_: Exception) {
         }
         try {
-            if (dataStore.get(PersistentQueueKey, true) && player.mediaItemCount > 0) {
-                runBlocking {
-                    saveQueueToDisk()
-                }
-            }
+            persistQueueSnapshotAsync()
         } catch (_: Exception) {
         }
         mediaLibrarySessionCallback.release()
@@ -8977,6 +9047,7 @@ class MusicService :
             player.release()
         } catch (_: Exception) {
         }
+        lastPreloadNextMediaId = null
         nextStreamPreloader.cancel()
         scopeJob.cancel()
     }
@@ -9049,9 +9120,7 @@ class MusicService :
                 }
             }
 
-            if (dataStore.get(PersistentQueueKey, true) && player.mediaItemCount > 0) {
-                runBlocking { saveQueueToDisk() }
-            }
+            persistQueueSnapshotAsync()
         } catch (_: Exception) {
         }
     }

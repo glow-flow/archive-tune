@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: true
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Set up JDK 27
         uses: actions/setup-java@v6
@@ -41,12 +41,27 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
+      - name: Run unit & property tests
+        run: ./gradlew :core:test :app:testGmsMobileArm64DebugUnitTest --stacktrace
+
       - name: Build arm64 Release APK
         run: ./gradlew assembleGmsMobileArm64Release
         env:
           PULL_REQUEST: 'false'
           GITHUB_OWNER: glow-flow
           GITHUB_REPO: archive-tune
+
+      - name: Log APK size
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_OUT=$(find app/build/outputs/apk -type f -name "*.apk" | head -n 1)
+          if [ -n "${APK_OUT:-}" ]; then
+            ls -lh "$APK_OUT"
+            echo "APK size (bytes): $(stat -c%s "$APK_OUT")"
+          else
+            echo "::warning::No APK found in app/build/outputs/apk"
+          fi
 
       - name: Sign APK
         shell: bash

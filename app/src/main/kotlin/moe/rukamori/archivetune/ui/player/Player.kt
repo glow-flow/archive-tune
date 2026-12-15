@@ -420,18 +420,6 @@ fun BottomSheetPlayer(
                 if (darkTheme == DarkMode.AUTO) isSystemInDarkTheme else darkTheme == DarkMode.ON
             useDarkTheme && pureBlack
         }
-    val backgroundColor =
-        if (useBlackBackground && state.value > state.collapsedBound) {
-            val progress =
-                ((state.value - state.collapsedBound) / (state.expandedBound - state.collapsedBound))
-                    .coerceIn(0f, 1f)
-            Color.Black.copy(alpha = progress)
-        } else {
-            val progress =
-                ((state.value - state.collapsedBound) / (state.expandedBound - state.collapsedBound))
-                    .coerceIn(0f, 1f)
-            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = progress)
-        }
 
     val playbackState by playerConnection.playbackState.collectAsState()
     val isPlaying by playerConnection.isPlaying.collectAsState()
@@ -564,7 +552,7 @@ fun BottomSheetPlayer(
                         ImageRequest
                             .Builder(context)
                             .data(displayThumbnail)
-                            .memoryCacheKey(displayThumbnail)
+                            .memoryCacheKey("palette:$displayThumbnail")
                             .diskCacheKey(displayThumbnail)
                             .diskCachePolicy(CachePolicy.ENABLED)
                             .networkCachePolicy(CachePolicy.ENABLED)
@@ -925,11 +913,17 @@ fun BottomSheetPlayer(
         },
     )
 
-    LaunchedEffect(mediaMetadata?.id, playbackState, aodModeEnabled) {
+    LaunchedEffect(mediaMetadata?.id, playbackState, isPlaying, aodModeEnabled, state.isDismissed) {
         val startTime = SystemClock.elapsedRealtime()
-        if (playbackState == STATE_READY) {
+        if (isPlaying && playbackState == STATE_READY && !state.isDismissed) {
             while (isActive) {
-                delay(if (aodModeEnabled) 500L else 100L)
+                val pollIntervalMs =
+                    when {
+                        aodModeEnabled -> 500L
+                        isUserSeeking || sliderPosition != null -> 100L
+                        else -> 250L
+                    }
+                delay(pollIntervalMs)
                 val isTransitioning = playerConnection.player.currentMediaItem?.mediaId != mediaMetadata?.id
                 val currentPlayerPosition = playerConnection.player.currentPosition
                 val currentPlayerDuration = playerConnection.player.duration
@@ -1014,6 +1008,7 @@ fun BottomSheetPlayer(
                 aodModeEnabled = aodModeEnabled,
                 queueVisible = queueVisible,
                 isExpandedOrExpanding = state.isExpandedOrExpanding,
+                lyricsScreenVisible = isLyricsScreenVisible,
             ),
     ) {
         if (isLyricsScreenVisible) {

@@ -12,7 +12,8 @@ internal object BackOwnershipPolicy {
         aodModeEnabled: Boolean,
         queueVisible: Boolean,
         isExpandedOrExpanding: Boolean,
-    ): Boolean = !aodModeEnabled && !queueVisible && isExpandedOrExpanding
+        lyricsScreenVisible: Boolean = false,
+    ): Boolean = !aodModeEnabled && !queueVisible && (isExpandedOrExpanding || lyricsScreenVisible)
 
     fun screensHandleBack(
         isAppUpdateScreen: Boolean,

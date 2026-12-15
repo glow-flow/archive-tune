@@ -349,10 +349,6 @@ fun LocalPlaylistScreen(
             !isReorderingEnabled
 
     LaunchedEffect(songs) {
-        mutableSongs.apply {
-            clear()
-            addAll(songs)
-        }
         val songIds = songs.map { it.song.id }
         downloadUtil.downloads.collect { currentDownloads ->
             downloads = currentDownloads
@@ -491,49 +487,64 @@ fun LocalPlaylistScreen(
             lazyListState = lazyListState,
             scrollThresholdPadding = LocalPlayerAwareWindowInsets.current.asPaddingValues(),
         ) { from, to ->
-            if (to.index >= headerItems && from.index >= headerItems) {
+            val fromIdx = from.index - headerItems
+            val toIdx = to.index - headerItems
+            if (isReorderingEnabled && fromIdx in mutableSongs.indices && toIdx in mutableSongs.indices) {
                 val currentDragInfo = dragInfo
                 dragInfo =
                     if (currentDragInfo == null) {
-                        (from.index - headerItems) to (to.index - headerItems)
+                        fromIdx to toIdx
                     } else {
-                        currentDragInfo.first to (to.index - headerItems)
+                        currentDragInfo.first to toIdx
                     }
-                mutableSongs.move(from.index - headerItems, to.index - headerItems)
+                mutableSongs.move(fromIdx, toIdx)
             }
         }
+
+    LaunchedEffect(songs) {
+        if (!reorderableState.isAnyItemDragging) {
+            mutableSongs.apply {
+                clear()
+                addAll(songs)
+            }
+        }
+    }
 
     LaunchedEffect(reorderableState.isAnyItemDragging) {
         if (!reorderableState.isAnyItemDragging) {
             dragInfo?.let { (from, to) ->
                 val orderedBeforeMove = songs
-                val browseId =
-                    viewModel.playlist.value
-                        ?.playlist
-                        ?.browseId
-                val movedSetVideoId = orderedBeforeMove.getOrNull(from)?.map?.setVideoId
-                val successorIndex = if (from > to) to else to + 1
-                val successorSetVideoId = orderedBeforeMove.getOrNull(successorIndex)?.map?.setVideoId
+                val fromPosition = orderedBeforeMove.getOrNull(from)?.map?.position
+                val toPosition = orderedBeforeMove.getOrNull(to)?.map?.position
+                if (fromPosition != null && toPosition != null && fromPosition != toPosition) {
+                    val browseId =
+                        viewModel.playlist.value
+                            ?.playlist
+                            ?.browseId
+                    val movedSetVideoId = orderedBeforeMove.getOrNull(from)?.map?.setVideoId
+                    val successorIndex = if (from > to) to else to + 1
+                    val successorSetVideoId = orderedBeforeMove.getOrNull(successorIndex)?.map?.setVideoId
 
-                coroutineScope.launch(Dispatchers.IO) {
-                    database.withTransaction {
-                        move(viewModel.playlistId, from, to)
-                    }
+                    coroutineScope.launch(Dispatchers.IO) {
+                        database.withTransaction {
+                            move(viewModel.playlistId, fromPosition, toPosition)
+                        }
 
-                    if (browseId != null && movedSetVideoId != null) {
-                        runCatching {
-                            YouTube
-                                .moveSongPlaylist(
-                                    browseId,
-                                    movedSetVideoId,
-                                    successorSetVideoId,
-                                ).getOrThrow()
-                        }.onFailure {
-                            withContext(Dispatchers.Main) {
-                                snackbarHostState.showSnackbar(
-                                    message = context.getString(R.string.error_unknown),
-                                    withDismissAction = true,
-                                )
+                        if (browseId != null && movedSetVideoId != null) {
+                            runCatching {
+                                YouTube
+                                    .moveSongPlaylist(
+                                        browseId,
+                                        movedSetVideoId,
+                                        successorSetVideoId,
+                                    ).getOrThrow()
+                            }.onFailure {
+                                withContext(Dispatchers.Main) {
+                                    snackbarHostState.showSnackbar(
+                                        message = context.getString(R.string.error_unknown),
+                                        withDismissAction = true,
+                                    )
+                                }
                             }
                         }
                     }

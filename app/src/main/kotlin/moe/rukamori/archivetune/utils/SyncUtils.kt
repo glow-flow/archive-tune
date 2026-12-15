@@ -341,6 +341,7 @@ class SyncUtils
                             } else {
                                 null
                             },
+                        likedOrder = if (song.liked) currentSong.likedOrder else null,
                         inLibrary = song.inLibrary,
                     )
                 update(updatedSong)
@@ -449,25 +450,28 @@ class SyncUtils
                                 fallbackTimestamp = LocalDateTime.now(),
                             )
 
-                        remoteSongs.forEachIndexed { index, song ->
-                            val timestamp = likedSongTimestamps[index]
-                            launch {
-                                if (!isSyncStillEnabled(gen)) return@launch
-                                dbWriteSemaphore.withPermit {
-                                    if (!isSyncStillEnabled(gen)) return@withPermit
-                                    val dbSong = database.song(song.id).firstOrNull()
+                        val songsWithTimestamps =
+                            remoteSongs.mapIndexed { index, song ->
+                                song to likedSongTimestamps[index]
+                            }
+                        songsWithTimestamps.chunked(100).forEach { chunk ->
+                            if (!isSyncStillEnabled(gen)) return@onSuccess
+                            val chunkIds = chunk.map { (song, _) -> song.id }
+                            val existingById = database.getSongsByIds(chunkIds).associateBy { it.song.id }
+                            database.withTransaction {
+                                if (!isSyncStillEnabled(gen)) return@withTransaction
+                                chunk.forEach { (song, timestamp) ->
+                                    if (!isSyncStillEnabled(gen)) return@withTransaction
+                                    if (pendingSongLike(song.id) == false) return@forEach
+                                    val dbSong = existingById[song.id]
                                     val mediaMetadata = song.toMediaMetadata()
-                                    database.withTransaction {
-                                        if (!isSyncStillEnabled(gen)) return@withTransaction
-                                        if (pendingSongLike(song.id) == false) return@withTransaction
-                                        if (dbSong == null) {
-                                            insert(mediaMetadata) { it.copy(liked = true, likedDate = timestamp) }
-                                        } else {
-                                            update(dbSong, mediaMetadata)
-                                            if (!dbSong.song.liked || dbSong.song.likedDate != timestamp) {
-                                                getSongByIdBlocking(song.id)?.song?.let { refreshedSong ->
-                                                    update(refreshedSong.copy(liked = true, likedDate = timestamp))
-                                                }
+                                    if (dbSong == null) {
+                                        insert(mediaMetadata) { it.copy(liked = true, likedDate = timestamp) }
+                                    } else {
+                                        update(dbSong, mediaMetadata)
+                                        if (!dbSong.song.liked || dbSong.song.likedDate != timestamp) {
+                                            getSongByIdBlocking(song.id)?.song?.let { refreshedSong ->
+                                                update(refreshedSong.copy(liked = true, likedDate = timestamp))
                                             }
                                         }
                                     }
@@ -922,59 +926,61 @@ class SyncUtils
             }
 
         suspend fun syncAutoSyncPlaylists(propagateFailures: Boolean = false) =
-            coroutineScope {
-                if (!isLoggedIn()) {
-                    if (propagateFailures) throw LibraryLoginRequiredException()
-                    Timber.w("Skipping syncAutoSyncPlaylists - user not logged in")
-                    return@coroutineScope
-                }
-                if (!isYtmSyncEnabled()) {
-                    if (propagateFailures) throw LibrarySyncDisabledException()
-                    Timber.w("Skipping syncAutoSyncPlaylists - sync disabled")
-                    return@coroutineScope
-                }
-
-                cleanupDuplicatePlaylists()
-
-                val gen = syncGeneration.get()
-                val autoSyncPlaylists =
-                    try {
-                        canonicalPlaylistCopies(
-                            database
-                                .playlistsByNameAsc()
-                                .first()
-                                .filter { it.playlist.isAutoSync && it.playlist.browseId != null },
-                        )
-                    } catch (e: Exception) {
-                        if (e is CancellationException) throw e
-                        if (propagateFailures) throw e
-                        Timber.e(e, "syncAutoSyncPlaylists: Failed to fetch auto-sync playlists")
+            playlistSyncMutex.withLock {
+                coroutineScope {
+                    if (!isLoggedIn()) {
+                        if (propagateFailures) throw LibraryLoginRequiredException()
+                        Timber.w("Skipping syncAutoSyncPlaylists - user not logged in")
+                        return@coroutineScope
+                    }
+                    if (!isYtmSyncEnabled()) {
+                        if (propagateFailures) throw LibrarySyncDisabledException()
+                        Timber.w("Skipping syncAutoSyncPlaylists - sync disabled")
                         return@coroutineScope
                     }
 
-                Timber.d("syncAutoSyncPlaylists: Found ${autoSyncPlaylists.size} playlists to sync")
+                    cleanupDuplicatePlaylists()
 
-                autoSyncPlaylists.forEach { playlist ->
-                    launch {
-                        if (!isSyncStillEnabled(gen)) return@launch
+                    val gen = syncGeneration.get()
+                    val autoSyncPlaylists =
                         try {
-                            dbWriteSemaphore.withPermit {
-                                if (!isSyncStillEnabled(gen)) return@withPermit
-                                val browseId =
-                                    playlist.playlist.browseId ?: run {
-                                        Timber.w("syncAutoSyncPlaylists: browseId is null for playlist ${playlist.playlist.name}")
-                                        return@withPermit
-                                    }
-                                syncPlaylist(
-                                    browseId = browseId,
-                                    playlistId = playlist.playlist.id,
-                                    propagateFailures = propagateFailures,
-                                )
-                            }
+                            canonicalPlaylistCopies(
+                                database
+                                    .playlistsByNameAsc()
+                                    .first()
+                                    .filter { it.playlist.isAutoSync && it.playlist.browseId != null },
+                            )
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             if (propagateFailures) throw e
-                            Timber.e(e, "Failed to sync playlist ${playlist.playlist.name}")
+                            Timber.e(e, "syncAutoSyncPlaylists: Failed to fetch auto-sync playlists")
+                            return@coroutineScope
+                        }
+
+                    Timber.d("syncAutoSyncPlaylists: Found ${autoSyncPlaylists.size} playlists to sync")
+
+                    autoSyncPlaylists.forEach { playlist ->
+                        launch {
+                            if (!isSyncStillEnabled(gen)) return@launch
+                            try {
+                                dbWriteSemaphore.withPermit {
+                                    if (!isSyncStillEnabled(gen)) return@withPermit
+                                    val browseId =
+                                        playlist.playlist.browseId ?: run {
+                                            Timber.w("syncAutoSyncPlaylists: browseId is null for playlist ${playlist.playlist.name}")
+                                            return@withPermit
+                                        }
+                                    syncPlaylist(
+                                        browseId = browseId,
+                                        playlistId = playlist.playlist.id,
+                                        propagateFailures = propagateFailures,
+                                    )
+                                }
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                if (propagateFailures) throw e
+                                Timber.e(e, "Failed to sync playlist ${playlist.playlist.name}")
+                            }
                         }
                     }
                 }
@@ -1041,78 +1047,51 @@ class SyncUtils
                 return@coroutineScope
             }
 
-            val localIds =
-                try {
-                    database
-                        .playlistSongs(playlistId)
-                        .first()
-                        .sortedBy { it.map.position }
-                        .map { it.song.id }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Timber.w("syncPlaylist: Failed to fetch local songs", e)
-                    emptyList()
-                }
-
-            val sameSongSet =
-                !authoritative &&
-                    remoteIds.size == localIds.size &&
-                    remoteIds.toSet() == localIds.toSet()
-
-            if (remoteIds == localIds || sameSongSet) {
+            try {
+                onProgress(0, songs.size)
+                var skipped = false
                 database.withTransaction {
-                    songs.forEach { song ->
-                        val existingSong = getSongByIdBlocking(song.id)
+                    if (!isSyncStillEnabled(gen)) return@withTransaction
+                    val localIds =
+                        getPlaylistSongs(playlistId)
+                            .sortedBy { it.map.position }
+                            .map { it.song.id }
+                    val plan =
+                        planPlaylistSyncOrder(
+                            remoteSongs = songs,
+                            localIds = localIds,
+                            authoritative = authoritative,
+                            idSelector = { it.id },
+                        )
+
+                    if (plan.shouldSkip) {
+                        skipped = true
+                        songs.forEach { song ->
+                            if (!isSyncStillEnabled(gen)) return@withTransaction
+                            val existingSong = getSongByIdBlocking(song.id)
+                            if (existingSong == null) {
+                                insert(song)
+                            } else {
+                                update(existingSong, song)
+                            }
+                        }
+                        return@withTransaction
+                    }
+
+                    val orderedSongs = plan.orderedSongs
+                    Timber.d("syncPlaylist: Updating local playlist (remote: ${orderedSongs.size}, local: ${localIds.size})")
+                    clearPlaylist(playlistId)
+                    var completedSongs = 0
+                    orderedSongs.forEachIndexed { idx, song ->
+                        if (!isSyncStillEnabled(gen)) return@withTransaction
+                        val songId = song.id
+                        val existingSong = getSongByIdBlocking(songId)
                         if (existingSong == null) {
                             insert(song)
                         } else {
                             update(existingSong, song)
                         }
-                    }
-                }
-                Timber.d("syncPlaylist: Preserving local song order (same song set)")
-                onProgress(remoteIds.size, remoteIds.size)
-                return@coroutineScope
-            }
-
-            // Preserve relative order of existing local songs on non-authoritative sync
-            val orderedSongs =
-                if (!authoritative && localIds.isNotEmpty()) {
-                    val remoteQueueById =
-                        songs.groupBy { it.id }.mapValues { ArrayDeque(it.value) }
-                    val preserved = mutableListOf<moe.rukamori.archivetune.models.MediaMetadata>()
-                    for (localId in localIds) {
-                        remoteQueueById[localId]?.removeFirstOrNull()?.let { preserved += it }
-                    }
-                    for (song in songs) {
-                        val queue = remoteQueueById[song.id]
-                        if (queue != null && queue.removeFirstOrNull() != null) {
-                            preserved += song
-                        }
-                    }
-                    preserved
-                } else {
-                    songs
-                }
-
-            Timber.d("syncPlaylist: Updating local playlist (remote: ${orderedSongs.size}, local: ${localIds.size})")
-
-            try {
-                onProgress(0, orderedSongs.size)
-                database.withTransaction {
-                    if (!isSyncStillEnabled(gen)) return@withTransaction
-                    database.clearPlaylist(playlistId)
-                    var completedSongs = 0
-                    orderedSongs.forEachIndexed { idx, song ->
-                        if (!isSyncStillEnabled(gen)) return@withTransaction
-                        val songId = song.id ?: return@forEachIndexed
-                        val existingSong = getSongByIdBlocking(songId)
-                        if (existingSong == null) {
-                            database.insert(song)
-                        } else {
-                            database.update(existingSong, song)
-                        }
-                        database.insert(
+                        insert(
                             PlaylistSongMap(
                                 songId = songId,
                                 playlistId = playlistId,
@@ -1124,7 +1103,12 @@ class SyncUtils
                         onProgress(completedSongs, orderedSongs.size)
                     }
                 }
-                Timber.d("syncPlaylist: Successfully synced playlist")
+                if (skipped) {
+                    Timber.d("syncPlaylist: Preserving local song order (same song set)")
+                    onProgress(remoteIds.size, remoteIds.size)
+                } else {
+                    Timber.d("syncPlaylist: Successfully synced playlist")
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 Timber.e(e, "syncPlaylist: Error during database transaction")

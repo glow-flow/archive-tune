@@ -102,6 +102,8 @@ class DownloadUtil
 
         private var downloadPreloadTargetId: String? = null
         private var downloadPreloadJob: Job? = null
+        private val progressPollingLock = Any()
+        private var progressPollingJob: Job? = null
 
         private val mediaOkHttpClient: OkHttpClient by lazy {
             OkHttpClient
@@ -224,6 +226,7 @@ class DownloadUtil
                     object : DownloadManager.Listener {
                         override fun onInitialized(downloadManager: DownloadManager) {
                             refreshActiveDownloadSnapshots()
+                            updateProgressPolling()
                             updateNextDownloadPreload(downloadManager)
                         }
 
@@ -252,6 +255,7 @@ class DownloadUtil
                                     finalException.sanitizedCauseChain(),
                                 )
                             }
+                            updateProgressPolling()
                             updateNextDownloadPreload(downloadManager)
                         }
 
@@ -266,6 +270,7 @@ class DownloadUtil
                             downloadScope.launch {
                                 downloadedArtworkRepository.remove(download.request.id)
                             }
+                            updateProgressPolling()
                             updateNextDownloadPreload(downloadManager)
                         }
                     },
@@ -283,6 +288,7 @@ class DownloadUtil
                 downloads.update { current ->
                     result.apply { putAll(current) }
                 }
+                updateProgressPolling()
                 downloadedArtworkRepository.retainForDownloads(result.keys)
                 try {
                     restoreDownloadMetadata(result.keys)
@@ -297,10 +303,31 @@ class DownloadUtil
                     }
                 }
             }
-            downloadScope.launch {
-                while (isActive) {
-                    delay(DOWNLOAD_PROGRESS_REFRESH_INTERVAL_MS)
-                    refreshActiveDownloadSnapshots()
+        }
+
+        private fun hasActiveDownloads(): Boolean =
+            downloadManager.currentDownloads.isNotEmpty() ||
+                downloads.value.values.any {
+                    it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED
+                }
+
+        private fun updateProgressPolling() {
+            val active = hasActiveDownloads()
+            synchronized(progressPollingLock) {
+                if (active) {
+                    if (progressPollingJob?.isActive != true) {
+                        progressPollingJob =
+                            downloadScope.launch {
+                                while (isActive) {
+                                    delay(DOWNLOAD_PROGRESS_REFRESH_INTERVAL_MS)
+                                    refreshActiveDownloadSnapshots()
+                                    if (!hasActiveDownloads()) break
+                                }
+                            }
+                    }
+                } else {
+                    progressPollingJob?.cancel()
+                    progressPollingJob = null
                 }
             }
         }

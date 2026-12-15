@@ -40,7 +40,7 @@ data class SponsorBlockSettings(
     companion object {
         val Default =
             SponsorBlockSettings(
-                enabled = true,
+                enabled = false,
                 categories = SponsorBlockCategory.entries.toSet(),
                 apiUrl = DEFAULT_SPONSOR_BLOCK_API_URL,
             )

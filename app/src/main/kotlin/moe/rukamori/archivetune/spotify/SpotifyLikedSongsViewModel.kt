@@ -34,14 +34,20 @@ class SpotifyLikedSongsViewModel
     constructor(
         @ApplicationContext private val context: Context,
         private val getSpotifyLikedSongs: GetSpotifyLikedSongsUseCase,
+        private val importSpotifyCollection: ImportSpotifyCollectionUseCase,
     ) : ViewModel() {
         private val _uiState = MutableStateFlow<SpotifyLikedSongsScreenState>(SpotifyLikedSongsScreenState.Loading)
         val uiState: StateFlow<SpotifyLikedSongsScreenState> = _uiState.asStateFlow()
+
+        private val _importState = MutableStateFlow<SpotifyImportUiState>(SpotifyImportUiState.Idle)
+        val importState: StateFlow<SpotifyImportUiState> = _importState.asStateFlow()
 
         private val eventChannel = Channel<SpotifyLikedSongsEvent>(Channel.BUFFERED)
         val events = eventChannel.receiveAsFlow()
 
         private var reloadJob: Job? = null
+        private var playbackJob: Job? = null
+        private var importJob: Job? = null
         private var loadedSongs: ImmutableList<SpotifyLikedSong> = ImmutableList.of()
 
         init {
@@ -84,20 +90,76 @@ class SpotifyLikedSongsViewModel
             requestPlayback(songs = loadedSongs, startIndex = index)
         }
 
+        fun importLikedSongs(asPlaylist: Boolean) {
+            val songs = loadedSongs
+            if (songs.isEmpty() || importJob?.isActive == true) return
+
+            val tracks = songs.map(SpotifyLikedSong::toPlaybackTrack)
+            importJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    _importState.value =
+                        SpotifyImportUiState.Running(
+                            SpotifyImportProgress(resolved = 0, total = tracks.size),
+                        )
+                    try {
+                        val result =
+                            importSpotifyCollection.importLikedSongs(
+                                tracks = tracks,
+                                asPlaylist = asPlaylist,
+                                onProgress = { progress ->
+                                    _importState.value = SpotifyImportUiState.Running(progress)
+                                },
+                            )
+                        _importState.value = SpotifyImportUiState.Completed(result)
+                    } catch (error: CancellationException) {
+                        _importState.value = SpotifyImportUiState.Idle
+                        throw error
+                    } catch (error: Throwable) {
+                        reportException(error)
+                        _importState.value = SpotifyImportUiState.Failed(error.message)
+                    }
+                }
+        }
+
+        fun cancelImport() {
+            importJob?.cancel()
+            importJob = null
+            _importState.value = SpotifyImportUiState.Idle
+        }
+
+        fun dismissImportState() {
+            if (importJob?.isActive != true) {
+                _importState.value = SpotifyImportUiState.Idle
+            }
+        }
+
         private fun requestPlayback(
             songs: List<SpotifyLikedSong>,
             startIndex: Int,
         ) {
-            eventChannel.trySend(
-                SpotifyLikedSongsEvent.PlaybackRequested(
-                    queue =
-                        SpotifyPlaylistQueue(
-                            title = context.getString(R.string.liked_songs),
-                            initialTracks = songs.map(SpotifyLikedSong::toPlaybackTrack),
-                            startIndex = startIndex,
+            if (songs.isEmpty()) return
+            val playbackTracks = songs.map(SpotifyLikedSong::toPlaybackTrack)
+            val boundedStartIndex = startIndex.coerceIn(playbackTracks.indices)
+            playbackJob?.cancel()
+            playbackJob =
+                viewModelScope.launch(Dispatchers.IO) {
+                    val preloadItem =
+                        runCatching {
+                            SpotifyPlaybackResolver.resolveToMetadata(playbackTracks[boundedStartIndex])
+                        }.getOrNull()
+                    eventChannel.trySend(
+                        SpotifyLikedSongsEvent.PlaybackRequested(
+                            queue =
+                                SpotifyPlaylistQueue(
+                                    title = context.getString(R.string.liked_songs),
+                                    initialTracks = playbackTracks,
+                                    startIndex = boundedStartIndex,
+                                    preloadItem = preloadItem,
+                                    initialResolveLimit = SpotifyPlaylistQueue.DEFAULT_INITIAL_RESOLVE_LIMIT,
+                                ),
                         ),
-                ),
-            )
+                    )
+                }
         }
     }
 
