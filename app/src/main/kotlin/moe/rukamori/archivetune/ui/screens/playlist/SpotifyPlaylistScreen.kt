@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -218,6 +220,8 @@ fun SpotifyPlaylistScreen(
     }
 
     var isSearching by rememberSaveable { mutableStateOf(false) }
+    var showImportDialog by rememberSaveable { mutableStateOf(false) }
+    var downloadOffline by remember { mutableStateOf(true) }
     var resolvingTrackId by remember { mutableStateOf<String?>(null) }
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
     val focusRequester = remember { FocusRequester() }
@@ -384,7 +388,7 @@ fun SpotifyPlaylistScreen(
                                         contentDescription = R.string.import_playlist,
                                         contentColor = contentColor,
                                         enabled = !state.isLoading && importState !is SpotifyImportUiState.Running,
-                                        onClick = viewModel::importPlaylist,
+                                        onClick = { showImportDialog = true },
                                     )
                                     MediaDetailAction(
                                         contentDescription =
@@ -651,6 +655,57 @@ fun SpotifyPlaylistScreen(
         )
     }
 
+    if (showImportDialog) {
+        AlertDialog(
+            onDismissRequest = { showImportDialog = false },
+            title = { Text(stringResource(R.string.import_playlist)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    playlist?.name?.takeIf(String::isNotBlank)?.let { playlistName ->
+                        Text(
+                            text = playlistName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { downloadOffline = !downloadOffline }
+                                .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(
+                            checked = downloadOffline,
+                            onCheckedChange = { downloadOffline = it },
+                        )
+                        Text(
+                            text = "Sekalian download offline (~1,2 MB/lagu)",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showImportDialog = false
+                        viewModel.importPlaylist(downloadOffline = downloadOffline)
+                    },
+                ) {
+                    Text(stringResource(R.string.import_playlist))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportDialog = false }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            },
+        )
+    }
+
     when (val currentImportState = importState) {
         SpotifyImportUiState.Idle -> Unit
 
@@ -698,6 +753,13 @@ fun SpotifyPlaylistScreen(
                             text = "Imported ${result.matched} / ${result.total} tracks",
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        if (result.queuedDownloads > 0) {
+                            Text(
+                                text = "${result.queuedDownloads} lagu masuk antrean download offline",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         if (result.failed > 0) {
                             Text(
                                 text = pluralStringResource(R.plurals.import_result_some_failed, result.failed, result.failed),

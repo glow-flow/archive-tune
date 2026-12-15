@@ -7,7 +7,12 @@
 
 package moe.rukamori.archivetune.spotify
 
+import android.content.Context
 import androidx.compose.runtime.Immutable
+import androidx.core.net.toUri
+import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.offline.DownloadService
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -22,8 +27,10 @@ import moe.rukamori.archivetune.db.entities.PlaylistEntity
 import moe.rukamori.archivetune.db.entities.PlaylistSongMap
 import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.playback.ExoDownloadService
 import moe.rukamori.archivetune.spotify.models.SpotifyTrack
 import moe.rukamori.archivetune.utils.FuzzyMatcher
+import moe.rukamori.archivetune.utils.isLocalMediaId
 import moe.rukamori.archivetune.utils.reportException
 import java.time.LocalDateTime
 import java.util.concurrent.atomic.AtomicInteger
@@ -44,6 +51,7 @@ data class SpotifyImportResult(
     val failed: Int,
     val total: Int,
     val playlistId: String? = null,
+    val queuedDownloads: Int = 0,
 )
 
 sealed interface SpotifyImportUiState {
@@ -69,21 +77,28 @@ sealed interface SpotifyImportUiState {
 class ImportSpotifyCollectionUseCase
     @Inject
     constructor(
+        @ApplicationContext private val context: Context,
         private val database: MusicDatabase,
     ) {
         private sealed interface ResolvedTrack {
             val songId: String
+            val title: String
+            val isLocalFile: Boolean
 
             data class Local(
                 val song: Song,
             ) : ResolvedTrack {
                 override val songId: String get() = song.id
+                override val title: String get() = song.song.title
+                override val isLocalFile: Boolean get() = song.song.isLocal || song.id.isLocalMediaId()
             }
 
             data class Remote(
                 val metadata: MediaMetadata,
             ) : ResolvedTrack {
                 override val songId: String get() = metadata.id
+                override val title: String get() = metadata.title
+                override val isLocalFile: Boolean get() = metadata.id.isLocalMediaId()
             }
         }
 
@@ -91,6 +106,7 @@ class ImportSpotifyCollectionUseCase
             playlistName: String,
             spotifyPlaylistId: String,
             tracks: List<SpotifyTrack>,
+            downloadOffline: Boolean = false,
             onProgress: (SpotifyImportProgress) -> Unit = {},
         ): SpotifyImportResult =
             withContext(Dispatchers.IO) {
@@ -158,17 +174,26 @@ class ImportSpotifyCollectionUseCase
                         targetPlaylist.id
                     }
 
+                val queuedDownloads =
+                    if (downloadOffline) {
+                        enqueueOfflineDownloads(resolvedTracks)
+                    } else {
+                        0
+                    }
+
                 SpotifyImportResult(
                     matched = matchedCount,
                     failed = failedCount,
                     total = total,
                     playlistId = playlistId,
+                    queuedDownloads = queuedDownloads,
                 )
             }
 
         suspend fun importLikedSongs(
             tracks: List<SpotifyTrack>,
             asPlaylist: Boolean,
+            downloadOffline: Boolean = false,
             onProgress: (SpotifyImportProgress) -> Unit = {},
         ): SpotifyImportResult {
             if (asPlaylist) {
@@ -176,6 +201,7 @@ class ImportSpotifyCollectionUseCase
                     playlistName = SPOTIFY_LIKED_SONGS_PLAYLIST_NAME,
                     spotifyPlaylistId = SPOTIFY_LIKED_SONGS_BROWSE_SUFFIX,
                     tracks = tracks,
+                    downloadOffline = downloadOffline,
                     onProgress = onProgress,
                 )
             }
@@ -241,12 +267,49 @@ class ImportSpotifyCollectionUseCase
                     }
                 }
 
+                val queuedDownloads =
+                    if (downloadOffline) {
+                        enqueueOfflineDownloads(resolvedTracks)
+                    } else {
+                        0
+                    }
+
                 SpotifyImportResult(
                     matched = matchedCount,
                     failed = failedCount,
                     total = total,
+                    queuedDownloads = queuedDownloads,
                 )
             }
+        }
+
+        private fun enqueueOfflineDownloads(resolvedTracks: List<ResolvedTrack>): Int {
+            var queued = 0
+            resolvedTracks
+                .distinctBy(ResolvedTrack::songId)
+                .filterNot(ResolvedTrack::isLocalFile)
+                .forEach { resolved ->
+                    val enqueued =
+                        runCatching {
+                            val request =
+                                DownloadRequest
+                                    .Builder(resolved.songId, resolved.songId.toUri())
+                                    .setCustomCacheKey(resolved.songId)
+                                    .setData(resolved.title.toByteArray())
+                                    .build()
+                            DownloadService.sendAddDownload(
+                                context,
+                                ExoDownloadService::class.java,
+                                request,
+                                false,
+                            )
+                        }.onFailure(::reportException)
+                            .isSuccess
+                    if (enqueued) {
+                        queued++
+                    }
+                }
+            return queued
         }
 
         private suspend fun resolveTracks(

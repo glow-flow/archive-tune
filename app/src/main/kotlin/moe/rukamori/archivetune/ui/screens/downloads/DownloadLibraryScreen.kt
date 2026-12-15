@@ -54,6 +54,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -79,6 +80,7 @@ import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialShapes
@@ -146,6 +148,7 @@ import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.downloads.DownloadCompressionUiState
 import moe.rukamori.archivetune.downloads.DownloadEntryUiModel
 import moe.rukamori.archivetune.downloads.DownloadMediaType
 import moe.rukamori.archivetune.downloads.DownloadQueueSummary
@@ -164,6 +167,7 @@ import moe.rukamori.archivetune.viewmodels.DownloadLibrarySortOrder
 import moe.rukamori.archivetune.viewmodels.DownloadLibraryTab
 import moe.rukamori.archivetune.viewmodels.DownloadLibraryViewModel
 import moe.rukamori.archivetune.viewmodels.DownloadRemovalConfirmation
+import java.util.Locale
 
 @Composable
 fun DownloadLibraryScreen(
@@ -171,6 +175,7 @@ fun DownloadLibraryScreen(
     viewModel: DownloadLibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.screenState.collectAsStateWithLifecycle()
+    val compressionState by viewModel.compressionState.collectAsStateWithLifecycle()
     val playerConnection = LocalPlayerConnection.current
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -257,11 +262,13 @@ fun DownloadLibraryScreen(
                 onRequestCancelAll = viewModel::requestCancelAll,
                 onConfirmRemove = viewModel::confirmRemove,
                 onDismissRemove = viewModel::dismissRemoveConfirmation,
+                onCompressExistingDownloads = viewModel::compressExistingDownloads,
             )
         }
 
     DownloadLibraryScreenContent(
         state = state,
+        compressionState = compressionState,
         snackbarHostState = snackbarHostState,
         actions = actions,
     )
@@ -310,6 +317,7 @@ private class DownloadLibraryActions(
     val onRequestCancelAll: () -> Unit,
     val onConfirmRemove: () -> Unit,
     val onDismissRemove: () -> Unit,
+    val onCompressExistingDownloads: () -> Unit,
 )
 
 private enum class DownloadTopBarMode {
@@ -321,6 +329,7 @@ private enum class DownloadTopBarMode {
 @Composable
 private fun DownloadLibraryScreenContent(
     state: DownloadLibraryScreenState,
+    compressionState: DownloadCompressionUiState,
     snackbarHostState: SnackbarHostState,
     actions: DownloadLibraryActions,
 ) {
@@ -464,6 +473,7 @@ private fun DownloadLibraryScreenContent(
                         DownloadPage(
                             tab = tabs[page],
                             state = state,
+                            compressionState = compressionState,
                             contentPadding = innerPadding,
                             selectionActive = selectionActive,
                             actions = actions,
@@ -863,6 +873,7 @@ private sealed interface DownloadRow {
 private fun DownloadPage(
     tab: DownloadLibraryTab,
     state: DownloadLibraryScreenState,
+    compressionState: DownloadCompressionUiState,
     contentPadding: PaddingValues,
     selectionActive: Boolean,
     actions: DownloadLibraryActions,
@@ -894,6 +905,15 @@ private fun DownloadPage(
                     storage = storage,
                     onPlayAll = { actions.onPlayAll(false) },
                     onShuffleAll = { actions.onPlayAll(true) },
+                    modifier = itemModifier.padding(bottom = 16.dp).animateItem(),
+                )
+            }
+        }
+        if (!inProgress && !selectionActive && (compressionState.oversizedCount > 0 || compressionState.isRunning)) {
+            item(key = "compression_banner", contentType = CONTENT_TYPE_COMPRESSOR_BANNER) {
+                DownloadCompressionBanner(
+                    compressionState = compressionState,
+                    onCompressAll = actions.onCompressExistingDownloads,
                     modifier = itemModifier.padding(bottom = 16.dp).animateItem(),
                 )
             }
@@ -1014,6 +1034,70 @@ private fun DownloadPage(
             }
             item(key = "spacer:${section.mediaType}", contentType = CONTENT_TYPE_SECTION_SPACER) {
                 Spacer(Modifier.height(20.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DownloadCompressionBanner(
+    compressionState: DownloadCompressionUiState,
+    onCompressAll: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (compressionState.isRunning) {
+                Text(
+                    text = "Mengompres lagu ke ~1,2 MB (50 kbps Opus)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${compressionState.processedCount} / ${compressionState.totalCount} lagu diproses...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (compressionState.totalCount > 0) {
+                    val progress =
+                        (compressionState.processedCount.toFloat() / compressionState.totalCount.toFloat())
+                            .coerceIn(0f, 1f)
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            } else {
+                val savedMb = compressionState.estimatedSavedBytes / (1024.0 * 1024.0)
+                Text(
+                    text = "Kompres ${compressionState.oversizedCount} lagu lama",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Hemat ~${String.format(Locale.US, "%.1f", savedMb)} MB tanpa beda kualitas signifikan (50 kbps Opus)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    FilledTonalButton(onClick = onCompressAll) {
+                        Text(text = "Kompres Semua")
+                    }
+                }
             }
         }
     }
@@ -1997,6 +2081,7 @@ private fun DownloadEntryUiModel.placeholderIcon(): Int =
     }
 
 private const val CONTENT_TYPE_OVERVIEW = "download_overview"
+private const val CONTENT_TYPE_COMPRESSOR_BANNER = "download_compressor_banner"
 private const val CONTENT_TYPE_EMPTY = "download_empty"
 private const val CONTENT_TYPE_SECTION_HEADER = "download_section_header"
 private const val CONTENT_TYPE_ENTRY = "download_entry"

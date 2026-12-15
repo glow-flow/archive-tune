@@ -161,7 +161,7 @@ fun PlayerSettings(navController: NavController) {
     val (audioQuality, onAudioQualityChange) =
         rememberEnumPreference(
             AudioQualityKey,
-            defaultValue = AudioQuality.AUTO,
+            defaultValue = AudioQuality.LOW,
         )
     val (playVideoAsOfficialAudio, onPlayVideoAsOfficialAudioChange) =
         rememberPreference(
@@ -225,7 +225,7 @@ fun PlayerSettings(navController: NavController) {
     val (autoDownloadOnLike, onAutoDownloadOnLikeChange) =
         rememberPreference(
             AutoDownloadOnLikeKey,
-            defaultValue = false,
+            defaultValue = true,
         )
     val (autoSkipNextOnError, onAutoSkipNextOnErrorChange) =
         rememberPreference(

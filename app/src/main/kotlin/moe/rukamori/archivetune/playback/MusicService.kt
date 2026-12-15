@@ -497,7 +497,7 @@ class MusicService :
     private val audioQuality by enumPreference(
         this,
         AudioQualityKey,
-        moe.rukamori.archivetune.constants.AudioQuality.AUTO,
+        moe.rukamori.archivetune.constants.AudioQuality.LOW,
     )
     private val remotePlaybackTrackingUrlCache = ConcurrentHashMap<String, String>()
     private val cacheBypassMediaIds = ConcurrentHashMap.newKeySet<String>()
@@ -6379,7 +6379,7 @@ class MusicService :
                     }
 
                 // Check if auto-download on like is enabled and the song is now liked
-                if (!song.isLocal && dataStore.get(AutoDownloadOnLikeKey, false) && song.liked) {
+                if (!song.isLocal && dataStore.get(AutoDownloadOnLikeKey, true) && song.liked) {
                     // Trigger download for the liked song
                     val downloadRequest =
                         androidx.media3.exoplayer.offline.DownloadRequest

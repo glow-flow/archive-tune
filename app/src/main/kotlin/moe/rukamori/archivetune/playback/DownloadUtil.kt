@@ -43,14 +43,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.constants.AudioQuality
 import moe.rukamori.archivetune.constants.AudioQualityKey
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.db.entities.FormatEntity
+import moe.rukamori.archivetune.db.entities.LyricsEntity
 import moe.rukamori.archivetune.di.DownloadCache
 import moe.rukamori.archivetune.di.PlayerCache
 import moe.rukamori.archivetune.downloads.DownloadedArtworkRepository
@@ -91,8 +94,9 @@ class DownloadUtil
         private val moduleAudio: moe.rukamori.archivetune.modules.ResolveModuleAudioUseCase,
         private val moduleBindings: moe.rukamori.archivetune.modules.ModuleDownloadRepository,
         private val moduleStorage: moe.rukamori.archivetune.modules.ModuleMediaStorage,
+        private val lyricsHelper: moe.rukamori.archivetune.lyrics.LyricsHelper,
     ) {
-        private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.AUTO)
+        private val audioQuality by enumPreference(context, AudioQualityKey, AudioQuality.LOW)
         private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val downloadExecutor = Executors.newFixedThreadPool(MAX_PARALLEL_DOWNLOADS)
         private val artworkJobs = mutableMapOf<String, Job>()
@@ -243,6 +247,31 @@ class DownloadUtil
                             if (download.state == Download.STATE_COMPLETED) {
                                 scheduleDownloadedArtwork(download.request.id)
                                 playbackCacheReuseIds.remove(download.request.id)
+                                val completedMediaId = download.request.id
+                                downloadScope.launch {
+                                    runCatching {
+                                        if (database.lyrics(completedMediaId).firstOrNull() == null) {
+                                            val metadata = database.song(completedMediaId).firstOrNull()?.toMediaMetadata()
+                                            if (metadata != null) {
+                                                val fetched = withTimeoutOrNull(4_000L) { lyricsHelper.getLyrics(metadata) }
+                                                if (fetched != null && fetched.isFound && fetched.lyrics.isNotBlank()) {
+                                                    database.query {
+                                                        upsert(
+                                                            LyricsEntity(
+                                                                id = completedMediaId,
+                                                                lyrics = fetched.lyrics,
+                                                                provider = fetched.providerName,
+                                                                providerUrl = fetched.providerUrl,
+                                                                providerAuthor = fetched.author,
+                                                                providerAuthorUrl = fetched.authorUrl,
+                                                            ),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }.onFailure { if (it is CancellationException) throw it }
+                                }
                             } else if (download.state == Download.STATE_FAILED) {
                                 playbackCacheReuseIds.remove(download.request.id)
                                 invalidateResolvedStream(download.request.id)
@@ -428,6 +457,29 @@ class DownloadUtil
         }
 
         fun getDownload(songId: String): Flow<Download?> = downloads.map { it[songId] }
+
+        fun recompressDownload(mediaId: String, title: String) {
+            downloadScope.launch {
+                runCatching {
+                    downloadManager.removeDownload(mediaId)
+                    resetDownloadContent(mediaId)
+                    playerCache.removeResource(mediaId)
+                    resolveAudioStream.invalidate(mediaId)
+                    val request =
+                        androidx.media3.exoplayer.offline.DownloadRequest
+                            .Builder(mediaId, mediaId.toUri())
+                            .setCustomCacheKey(mediaId)
+                            .setData(title.toByteArray())
+                            .build()
+                    androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(
+                        context,
+                        ExoDownloadService::class.java,
+                        request,
+                        false,
+                    )
+                }.onFailure { if (it is CancellationException) throw it }
+            }
+        }
 
         private fun resolveDownloadAudioQuality(lowDataModeActive: Boolean): AudioQuality =
             if (lowDataModeActive) AudioQuality.LOW else audioQuality

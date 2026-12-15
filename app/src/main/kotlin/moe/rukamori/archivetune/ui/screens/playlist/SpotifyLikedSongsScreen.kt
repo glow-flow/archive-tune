@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -93,6 +94,7 @@ fun SpotifyLikedSongsScreen(
     val playerConnection = LocalPlayerConnection.current
     val likedSongsTitle = stringResource(R.string.liked_songs)
     var showImportChoiceDialog by rememberSaveable { mutableStateOf(false) }
+    var downloadOffline by remember { mutableStateOf(true) }
 
     LaunchedEffect(viewModel, playerConnection) {
         viewModel.events.collect { event ->
@@ -132,7 +134,10 @@ fun SpotifyLikedSongsScreen(
                                 .clip(MaterialTheme.shapes.medium)
                                 .clickable {
                                     showImportChoiceDialog = false
-                                    viewModel.importLikedSongs(asPlaylist = false)
+                                    viewModel.importLikedSongs(
+                                        asPlaylist = false,
+                                        downloadOffline = downloadOffline,
+                                    )
                                 }.padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -163,7 +168,10 @@ fun SpotifyLikedSongsScreen(
                                 .clip(MaterialTheme.shapes.medium)
                                 .clickable {
                                     showImportChoiceDialog = false
-                                    viewModel.importLikedSongs(asPlaylist = true)
+                                    viewModel.importLikedSongs(
+                                        asPlaylist = true,
+                                        downloadOffline = downloadOffline,
+                                    )
                                 }.padding(horizontal = 12.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -185,6 +193,26 @@ fun SpotifyLikedSongsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                    }
+
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(MaterialTheme.shapes.medium)
+                                .clickable { downloadOffline = !downloadOffline }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(
+                            checked = downloadOffline,
+                            onCheckedChange = { downloadOffline = it },
+                        )
+                        Text(
+                            text = "Sekalian download offline (~1,2 MB/lagu)",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
             },
@@ -244,6 +272,13 @@ fun SpotifyLikedSongsScreen(
                             text = "Imported ${result.matched} / ${result.total} tracks",
                             style = MaterialTheme.typography.bodyMedium,
                         )
+                        if (result.queuedDownloads > 0) {
+                            Text(
+                                text = "${result.queuedDownloads} lagu masuk antrean download offline",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                         if (result.failed > 0) {
                             Text(
                                 text = pluralStringResource(R.plurals.import_result_some_failed, result.failed, result.failed),

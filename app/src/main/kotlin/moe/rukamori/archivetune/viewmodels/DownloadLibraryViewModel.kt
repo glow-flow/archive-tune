@@ -19,14 +19,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
+import moe.rukamori.archivetune.downloads.CompressDownloadsUseCase
+import moe.rukamori.archivetune.downloads.DownloadCompressionUiState
 import moe.rukamori.archivetune.downloads.DownloadEntryUiModel
 import moe.rukamori.archivetune.downloads.DownloadLibraryUiModel
 import moe.rukamori.archivetune.downloads.DownloadMediaType
@@ -163,7 +167,14 @@ class DownloadLibraryViewModel
     constructor(
         savedStateHandle: SavedStateHandle,
         private val manageDownloads: ManageDownloadsUseCase,
+        private val compressDownloadsUseCase: CompressDownloadsUseCase,
     ) : ViewModel() {
+        val compressionState: StateFlow<DownloadCompressionUiState> = compressDownloadsUseCase.state
+
+        init {
+            compressDownloadsUseCase.refreshScan()
+        }
+
         private val controls =
             MutableStateFlow(
                 DownloadLibraryControls(
@@ -183,6 +194,11 @@ class DownloadLibraryViewModel
             combine(
                 manageDownloads
                     .observe()
+                    .onEach {
+                        if (!compressDownloadsUseCase.state.value.isRunning) {
+                            compressDownloadsUseCase.refreshScan()
+                        }
+                    }
                     .map<DownloadLibraryUiModel, DownloadLibraryResult> { DownloadLibraryResult.Data(it) }
                     .catch {
                         emit(DownloadLibraryResult.Failure)
@@ -213,6 +229,10 @@ class DownloadLibraryViewModel
                 started = SharingStarted.WhileSubscribed(5_000L),
                 initialValue = DownloadLibraryScreenState.Loading(controls.value),
             )
+
+        fun compressExistingDownloads() {
+            compressDownloadsUseCase.compressAll()
+        }
 
         fun selectTab(tab: DownloadLibraryTab) {
             controls.update { current ->

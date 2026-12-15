@@ -132,7 +132,7 @@ class SpotifyPlaylistViewModel
                 }
         }
 
-        fun importPlaylist() {
+        fun importPlaylist(downloadOffline: Boolean = false) {
             val state = _uiState.value
             val currentPlaylist = state.playlist ?: return
             val tracks = state.tracks
@@ -150,6 +150,7 @@ class SpotifyPlaylistViewModel
                                 playlistName = currentPlaylist.name,
                                 spotifyPlaylistId = currentPlaylist.id,
                                 tracks = tracks,
+                                downloadOffline = downloadOffline,
                                 onProgress = { progress ->
                                     _importState.value = SpotifyImportUiState.Running(progress)
                                 },

@@ -90,7 +90,10 @@ class SpotifyLikedSongsViewModel
             requestPlayback(songs = loadedSongs, startIndex = index)
         }
 
-        fun importLikedSongs(asPlaylist: Boolean) {
+        fun importLikedSongs(
+            asPlaylist: Boolean,
+            downloadOffline: Boolean = false,
+        ) {
             val songs = loadedSongs
             if (songs.isEmpty() || importJob?.isActive == true) return
 
@@ -106,6 +109,7 @@ class SpotifyLikedSongsViewModel
                             importSpotifyCollection.importLikedSongs(
                                 tracks = tracks,
                                 asPlaylist = asPlaylist,
+                                downloadOffline = downloadOffline,
                                 onProgress = { progress ->
                                     _importState.value = SpotifyImportUiState.Running(progress)
                                 },
