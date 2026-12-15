@@ -21,7 +21,7 @@ subprojects {
 subprojects {
     tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
         compilerOptions {
-            if (project.findProperty("enableComposeCompilerReports") == "true") {
+            if (providers.gradleProperty("enableComposeCompilerReports").orNull == "true") {
                 arrayOf("reports", "metrics").forEach {
                     freeCompilerArgs.add("-P")
                     freeCompilerArgs.add(
@@ -33,11 +33,13 @@ subprojects {
     }
 }
 
-// Force Gradle to fetch fresh SNAPSHOTs instead of turning off the build cache
-subprojects {
-    configurations.configureEach {
-        resolutionStrategy {
-            cacheChangingModulesFor(0, "seconds")
+// Force Gradle to fetch fresh SNAPSHOTs only when explicitly requested via -PrefreshSnapshots=true
+if (providers.gradleProperty("refreshSnapshots").orNull == "true") {
+    subprojects {
+        configurations.configureEach {
+            resolutionStrategy {
+                cacheChangingModulesFor(0, "seconds")
+            }
         }
     }
 }

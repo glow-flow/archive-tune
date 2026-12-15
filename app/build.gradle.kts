@@ -1,4 +1,9 @@
+import org.gradle.api.tasks.InputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -229,10 +234,19 @@ android {
             }
             isMinifyEnabled = true
             isShrinkResources = true
+            isCrunchPngs = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("fastRelease") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            isDebuggable = false
+            isMinifyEnabled = false
+            isShrinkResources = false
+            isCrunchPngs = false
         }
         debug {
             buildConfigField("boolean", "GATEKEEPER_ENABLED", "false")
@@ -250,7 +264,11 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-        prefab = true
+        prefab = false
+        resValues = false
+        aidl = false
+        renderScript = false
+        shaders = false
     }
 
     dependenciesInfo {
@@ -263,6 +281,7 @@ android {
         warningsAsErrors = false
         abortOnError = false
         checkDependencies = false
+        checkReleaseBuilds = false
     }
 
     androidResources {
@@ -292,8 +311,16 @@ kotlin {
     jvmToolchain(21)
 }
 
+class RoomSchemaArgProvider(
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    val schemaDir: File,
+) : CommandLineArgumentProvider {
+    override fun asArguments(): Iterable<String> = listOf("room.schemaLocation=${schemaDir.path}")
+}
+
 ksp {
-    arg("room.schemaLocation", "$projectDir/schemas")
+    arg(RoomSchemaArgProvider(File(projectDir, "schemas")))
 }
 
 dependencies {
@@ -329,7 +356,6 @@ dependencies {
     implementation(libs.haze.glass)
     implementation(libs.androidx.graphics.shapes)
     implementation(libs.palette)
-    implementation(libs.androidsvg)
     implementation(libs.aboutlibraries.core)
     implementation(libs.markwon.core)
     implementation(libs.markwon.ext.strikethrough)
@@ -393,6 +419,25 @@ dependencies {
 }
 
 androidComponents {
+    val superliteOnly =
+        providers
+            .gradleProperty("superliteOnly")
+            .map { it.equals("true", ignoreCase = true) }
+            .getOrElse(false)
+
+    beforeVariants { variantBuilder ->
+        if (superliteOnly) {
+            val flavors = variantBuilder.productFlavors.toMap()
+            val isGmsMobileArm64 =
+                flavors["distribution"] == "gms" &&
+                    flavors["device"] == "mobile" &&
+                    flavors["abi"] == "arm64"
+            if (!isGmsMobileArm64) {
+                variantBuilder.enable = false
+            }
+        }
+    }
+
     onVariants(selector().all()) { variant ->
         if (variant.productFlavors.any { (_, flavor) -> flavor == "automotive" }) return@onVariants
         val capitalizedVariantName =
@@ -441,6 +486,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
         freeCompilerArgs.addAll(
             "-opt-in=kotlin.RequiresOptIn"
         )
+        freeCompilerArgs.add("-Xbackend-threads=0")
         // Suppress warnings
         suppressWarnings.set(true)
     }

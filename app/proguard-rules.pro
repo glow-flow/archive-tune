@@ -40,9 +40,6 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# @Serializable and @Polymorphic are used at runtime for polymorphic serialization.
--keepattributes RuntimeVisibleAnnotations,AnnotationDefault
-
 ## Markwon — optional GIF support (android-gif-drawable) not bundled
 -dontwarn pl.droidsonroids.gif.**
 
@@ -56,12 +53,8 @@
 -dontwarn org.slf4j.impl.StaticLoggerBinder
 
 ## Rules for NewPipeExtractor
--keep class org.schabi.newpipe.extractor.services.youtube.protos.** { *; }
--keep class org.schabi.newpipe.extractor.timeago.patterns.** { *; }
 -keep class org.schabi.newpipe.extractor.** { *; }
--keepclassmembers class org.schabi.newpipe.extractor.** { *; }
 -keep class org.mozilla.javascript.** { *; }
--keep class org.mozilla.javascript.engine.** { *; }
 -keep class org.mozilla.classfile.ClassFileWriter
 -dontwarn org.mozilla.javascript.JavaToJSONConverters
 -dontwarn org.mozilla.javascript.tools.**
@@ -122,24 +115,6 @@
 # Media3 ships its own consumer ProGuard rules; avoid blanket -keep wildcards so R8 can shrink unused classes
 -dontwarn com.google.common.**
 -dontwarn androidx.media3.**
-
-## JAudioTagger - suppress missing AWT/ImageIO classes (not available on Android)
--dontwarn java.awt.**
--dontwarn javax.imageio.**
--dontwarn javax.swing.**
--keep class org.jaudiotagger.** { *; }
-
-## Jetpack Glance
-# Keep ActionCallback implementations and their no-arg constructors
--keep class * implements androidx.glance.appwidget.action.ActionCallback {
-    public <init>();
-}
--keep class * implements androidx.glance.action.ActionCallback {
-    public <init>();
-}
-# Keep GlanceAppWidget and its receiver
--keep class * extends androidx.glance.appwidget.GlanceAppWidget { *; }
--keep class * extends androidx.glance.appwidget.GlanceAppWidgetReceiver { *; }
 
 # internal Ktor HTTP Client
 -keep class io.ktor.** { *; }
