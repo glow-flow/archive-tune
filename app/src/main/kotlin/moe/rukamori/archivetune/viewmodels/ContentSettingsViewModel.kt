@@ -34,8 +34,6 @@ import moe.rukamori.archivetune.aicontentfilter.RefreshAiContentFilterUseCase
 import moe.rukamori.archivetune.aicontentfilter.UpdateAiContentFilterSettingsUseCase
 import moe.rukamori.archivetune.db.MusicDatabase
 import moe.rukamori.archivetune.lyrics.LyricsHelper
-import moe.rukamori.archivetune.paxsenix.PaxsenixLyrics
-import moe.rukamori.archivetune.paxsenix.models.PaxsenixStats
 import moe.rukamori.archivetune.settings.AppLanguageOption
 import moe.rukamori.archivetune.settings.AppLanguageSettingsUseCases
 import timber.log.Timber
@@ -43,10 +41,6 @@ import javax.inject.Inject
 
 sealed interface PaxsenixStatsState {
     data object Loading : PaxsenixStatsState
-
-    data class Success(
-        val stats: PaxsenixStats,
-    ) : PaxsenixStatsState
 
     data object Error : PaxsenixStatsState
 }
@@ -224,13 +218,7 @@ class ContentSettingsViewModel
         }
 
         fun fetchPaxsenixStats() {
-            _paxsenixStatsState.value = PaxsenixStatsState.Loading
-            viewModelScope.launch(Dispatchers.IO) {
-                PaxsenixLyrics
-                    .getStats()
-                    .onSuccess { _paxsenixStatsState.value = PaxsenixStatsState.Success(it) }
-                    .onFailure { _paxsenixStatsState.value = PaxsenixStatsState.Error }
-            }
+            _paxsenixStatsState.value = PaxsenixStatsState.Error
         }
 
         fun clearLyricsCache() {

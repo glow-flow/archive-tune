@@ -60,7 +60,7 @@ class PlaylistSongSortPropertyTest {
                                             isMusicVideo = random.nextInt(4) == 0,
                                         ),
                                     artists = artists,
-                                    album = AlbumEntity(id = "alb$idx", title = "Album ${random.nextInt(100)}"),
+                                    album = AlbumEntity(id = "alb$idx", title = "Album ${random.nextInt(100)}", songCount = 1, duration = 180),
                                 ),
                         )
                     }
@@ -112,7 +112,7 @@ class PlaylistSongSortPropertyTest {
                 val mutatedAlbums =
                     case.songs.mapIndexed { idx, ps ->
                         ps.copy(
-                            song = ps.song.copy(album = AlbumEntity(id = "mut$idx", title = "ZZZ_${case.songs.size - idx}")),
+                            song = ps.song.copy(album = AlbumEntity(id = "mut$idx", title = "ZZZ_${case.songs.size - idx}", songCount = 1, duration = 180)),
                         )
                     }
                 val mutatedResult =

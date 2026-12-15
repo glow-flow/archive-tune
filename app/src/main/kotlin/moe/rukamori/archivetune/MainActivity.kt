@@ -857,11 +857,14 @@ class MainActivity : ComponentActivity() {
                     if (song != null) {
                         withContext(Dispatchers.Default) {
                             try {
+                                val artworkUrl = song.thumbnailUrl
                                 val result =
                                     imageLoader.execute(
                                         ImageRequest
                                             .Builder(this@MainActivity)
-                                            .data(song.thumbnailUrl)
+                                            .data(artworkUrl)
+                                            .size(128, 128)
+                                            .memoryCacheKey(artworkUrl?.let { "palette:$it" })
                                             .allowHardware(false)
                                             .build(),
                                     )
@@ -905,7 +908,7 @@ class MainActivity : ComponentActivity() {
                 val onboardingContentState = rememberSaveableStateHolder()
                 val shouldShowOnboarding =
                     when (val state = onboardingState) {
-                        OnboardingScreenState.Loading -> true
+                        OnboardingScreenState.Loading -> false
                         OnboardingScreenState.Empty -> true
                         is OnboardingScreenState.Error -> true
                         is OnboardingScreenState.Success -> state.uiState.shouldShowOnboarding

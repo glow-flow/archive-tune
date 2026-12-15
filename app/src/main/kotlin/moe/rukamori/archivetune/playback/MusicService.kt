@@ -244,7 +244,6 @@ import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.innertube.models.SongItem
 import moe.rukamori.archivetune.innertube.models.WatchEndpoint
 import moe.rukamori.archivetune.innertube.models.response.PlayerResponse
-import moe.rukamori.archivetune.lastfm.LastFM
 import moe.rukamori.archivetune.lyrics.LyricsHelper
 import moe.rukamori.archivetune.models.MediaMetadata
 import moe.rukamori.archivetune.modules.ModuleAudioSelection
@@ -1730,9 +1729,9 @@ class MusicService :
             .distinctUntilChanged()
             .collect(scope) { shouldEnable ->
                 if (shouldEnable && scrobbleManager == null) {
-                    val delayPercent = dataStore.get(ScrobbleDelayPercentKey, LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT)
-                    val minSongDuration = dataStore.get(ScrobbleMinSongDurationKey, LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION)
-                    val delaySeconds = dataStore.get(ScrobbleDelaySecondsKey, LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS)
+                    val delayPercent = dataStore.get(ScrobbleDelayPercentKey, 0.5f)
+                    val minSongDuration = dataStore.get(ScrobbleMinSongDurationKey, 30)
+                    val delaySeconds = dataStore.get(ScrobbleDelaySecondsKey, 180)
 
                     scrobbleManager =
                         moe.rukamori.archivetune.utils.ScrobbleManager(
@@ -1758,9 +1757,9 @@ class MusicService :
         dataStore.data
             .map { prefs ->
                 Triple(
-                    prefs[ScrobbleDelayPercentKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT,
-                    prefs[ScrobbleMinSongDurationKey] ?: LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION,
-                    prefs[ScrobbleDelaySecondsKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS,
+                    prefs[ScrobbleDelayPercentKey] ?: 0.5f,
+                    prefs[ScrobbleMinSongDurationKey] ?: 30,
+                    prefs[ScrobbleDelaySecondsKey] ?: 180,
                 )
             }.distinctUntilChanged()
             .collect(scope) { (delayPercent, minSongDuration, delaySeconds) ->

@@ -76,15 +76,19 @@
 -keepattributes EnclosingMethod
 -keepattributes InnerClasses
 
-## Logging (does not affect Timber)
+## Logging
 -assumenosideeffects class android.util.Log {
     public static boolean isLoggable(java.lang.String, int);
     public static int v(...);
     public static int d(...);
+    public static int i(...);
     ## Leave in release builds
-    #public static int i(...);
     #public static int w(...);
     #public static int e(...);
+}
+-assumenosideeffects class timber.log.Timber {
+    public static void v(...);
+    public static void d(...);
 }
 
 ## Accompanist lyrics-ui tracing (uses API 29+ android.os.Trace without an SDK check)
@@ -100,9 +104,6 @@
 -dontwarn java.beans.PropertyDescriptor
 -dontwarn java.lang.management.**
 
-# Keep all classes within the kuromoji package
--keep class com.atilika.kuromoji.** { *; }
-
 ## Queue Persistence Rules
 # Keep queue-related classes to prevent serialization issues in release builds
 -keep class moe.rukamori.archivetune.models.PersistQueue { *; }
@@ -117,16 +118,9 @@
     private void readObject(java.io.ObjectInputStream);
 }
 
-## Media3 Protection Rules
-# Protect Guava from conflicts with system versions
--keep class com.google.common.** { *; }
--keep class com.google.common.util.concurrent.** { *; }
--keep class com.google.common.collect.** { *; }
+## Guava & Media3 Rules
+# Media3 ships its own consumer ProGuard rules; avoid blanket -keep wildcards so R8 can shrink unused classes
 -dontwarn com.google.common.**
-
-# Protect Media3 from obfuscation
--keep class androidx.media3.** { *; }
--keep interface androidx.media3.** { *; }
 -dontwarn androidx.media3.**
 
 ## JAudioTagger - suppress missing AWT/ImageIO classes (not available on Android)

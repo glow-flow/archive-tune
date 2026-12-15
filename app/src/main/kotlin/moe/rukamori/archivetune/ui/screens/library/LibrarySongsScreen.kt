@@ -106,7 +106,7 @@ fun LibrarySongsScreen(
             .calculateBottomPadding() + 16.dp
 
     val queueTitle = stringResource(R.string.queue_all_songs)
-    val mediaItems = remember(songs) { songs.map { it.toMediaItem() } }
+    val mediaItemsLazy = remember(songs) { lazy(LazyThreadSafetyMode.NONE) { songs.map { it.toMediaItem() } } }
     val totalDurationSeconds = remember(songs) { songs.sumOf { it.song.duration.coerceAtLeast(0).toLong() } }
     val totalListenedSeconds = remember(songs) { songs.sumOf { it.song.totalPlayTime } / 1_000L }
     val heroArtwork =
@@ -128,13 +128,14 @@ fun LibrarySongsScreen(
         }
 
     val playAll: (Boolean) -> Unit =
-        remember(mediaItems, playerConnection, queueTitle) {
+        remember(songs, mediaItemsLazy, playerConnection, queueTitle) {
             { shuffled ->
-                if (mediaItems.isNotEmpty()) {
+                if (songs.isNotEmpty()) {
+                    val items = mediaItemsLazy.value
                     playerConnection.playQueue(
                         ListQueue(
                             title = queueTitle,
-                            items = if (shuffled) mediaItems.shuffled() else mediaItems,
+                            items = if (shuffled) items.shuffled() else items,
                         ),
                     )
                 }
@@ -168,7 +169,7 @@ fun LibrarySongsScreen(
                     artworkUrls = heroArtwork,
                     fallbackIconRes = R.drawable.music_note,
                     primaryLabel = stringResource(R.string.play),
-                    primaryEnabled = mediaItems.isNotEmpty(),
+                    primaryEnabled = songs.isNotEmpty(),
                     onPrimary = { playAll(false) },
                     onShuffle = { playAll(true) },
                     modifier = Modifier.padding(bottom = 12.dp),
@@ -237,7 +238,7 @@ fun LibrarySongsScreen(
                             playerConnection.playQueue(
                                 ListQueue(
                                     title = context.getString(R.string.queue_all_songs),
-                                    items = mediaItems,
+                                    items = mediaItemsLazy.value,
                                     startIndex = index,
                                 ),
                             )

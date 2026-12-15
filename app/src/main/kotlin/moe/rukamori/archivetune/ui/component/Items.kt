@@ -1152,31 +1152,6 @@ fun LibraryPlaylistFeatureCard(
     val subtitleText = playlistCountText(playlist = playlist, autoPlaylist = autoPlaylist)
     val thumbnailSize = LibraryCardThumbnailSize
     val thumbnailShape = RoundedCornerShape(18.dp)
-    val context = LocalContext.current
-    val primaryThumbnailUrl = playlist.thumbnails.getOrNull(0)
-    var extractedGlowColor by remember(primaryThumbnailUrl) { mutableStateOf(Color.Transparent) }
-    val glowColor by animateColorAsState(
-        targetValue = extractedGlowColor,
-        animationSpec = tween(400),
-        label = "playlistItemGlow",
-    )
-    LaunchedEffect(primaryThumbnailUrl) {
-        if (primaryThumbnailUrl == null) return@LaunchedEffect
-        val bitmap =
-            runCatching {
-                context.imageLoader
-                    .execute(
-                        ImageRequest
-                            .Builder(context)
-                            .data(primaryThumbnailUrl)
-                            .size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE)
-                            .allowHardware(false)
-                            .build(),
-                    ).image
-                    ?.toBitmap()
-            }.getOrNull() ?: return@LaunchedEffect
-        extractedGlowColor = withContext(Dispatchers.Default) { bitmap.extractThemeColor() }
-    }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         shape = shape,
@@ -1193,12 +1168,12 @@ fun LibraryPlaylistFeatureCard(
                 modifier =
                     Modifier
                         .size(thumbnailSize)
-                        .shadow(
-                            elevation = LibraryCardGlowElevation,
+                        .clip(thumbnailShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
                             shape = thumbnailShape,
-                            clip = false,
-                            ambientColor = glowColor.copy(alpha = LibraryCardGlowAmbientAlpha),
-                            spotColor = glowColor.copy(alpha = LibraryCardGlowSpotAlpha),
                         ),
             ) {
                 PlaylistThumbnail(
@@ -1261,30 +1236,7 @@ fun LibraryAlbumSpotlightCard(
             album.artists.joinToString { it.name },
             pluralStringResource(R.plurals.n_song, album.album.songCount, album.album.songCount),
         )
-    val context = LocalContext.current
-    var extractedGlowColor by remember(album.album.thumbnailUrl) { mutableStateOf(Color.Transparent) }
-    val glowColor by animateColorAsState(
-        targetValue = extractedGlowColor,
-        animationSpec = tween(400),
-        label = "albumItemGlow",
-    )
-    LaunchedEffect(album.album.thumbnailUrl) {
-        val url = album.album.thumbnailUrl ?: return@LaunchedEffect
-        val bitmap =
-            runCatching {
-                context.imageLoader
-                    .execute(
-                        ImageRequest
-                            .Builder(context)
-                            .data(url)
-                            .size(PlayerColorExtractor.Config.IMAGE_SIZE, PlayerColorExtractor.Config.IMAGE_SIZE)
-                            .allowHardware(false)
-                            .build(),
-                    ).image
-                    ?.toBitmap()
-            }.getOrNull() ?: return@LaunchedEffect
-        extractedGlowColor = withContext(Dispatchers.Default) { bitmap.extractThemeColor() }
-    }
+    val thumbnailShape = RoundedCornerShape(18.dp)
 
     Card(
         shape = shape,
@@ -1310,19 +1262,19 @@ fun LibraryAlbumSpotlightCard(
                 modifier =
                     Modifier
                         .size(LibraryCardThumbnailSize)
-                        .shadow(
-                            elevation = LibraryCardGlowElevation,
-                            shape = RoundedCornerShape(18.dp),
-                            clip = false,
-                            ambientColor = glowColor.copy(alpha = LibraryCardGlowAmbientAlpha),
-                            spotColor = glowColor.copy(alpha = LibraryCardGlowSpotAlpha),
+                        .clip(thumbnailShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .border(
+                            width = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                            shape = thumbnailShape,
                         ),
             ) {
                 LocalThumbnail(
                     thumbnailUrl = album.album.thumbnailUrl,
                     isActive = isActive,
                     isPlaying = isPlaying,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = thumbnailShape,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (onPlay != null) {

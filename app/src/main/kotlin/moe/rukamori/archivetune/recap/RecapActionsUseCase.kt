@@ -8,6 +8,9 @@
 package moe.rukamori.archivetune.recap
 
 import android.graphics.Typeface
+import android.net.Uri
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import moe.rukamori.archivetune.db.entities.Album
 import moe.rukamori.archivetune.db.entities.Artist
 import moe.rukamori.archivetune.db.entities.Song
@@ -20,40 +23,14 @@ sealed interface RecapMenu {
     data class AlbumMenu(val album: Album) : RecapMenu
 }
 
-class RecapActionsUseCase @Inject constructor(
-    private val repository: RecapRepository,
-    private val shares: RecapShareRepository,
-) {
-    internal fun attach(connection: PlayerConnection) = repository.attach(connection)
-    internal fun detach(connection: PlayerConnection) = repository.detach(connection)
-    internal fun releaseMute() = repository.releaseMute()
-    internal fun toggleMute() = repository.toggleMute()
-    internal fun playback() = repository.playback()
-
-    internal suspend fun share(data: RecapData, chapter: RecapChapter, font: Typeface) =
-        shares.export(data, if (data.month == null && chapter in data.chapters) chapter else RecapChapter.SUMMARY, font)
-
-    internal suspend fun play(data: RecapData, songId: String?, title: String) {
-        val songs = eligibleSongs(data)
-        val index = if (songId == null) 0 else songs.indexOfFirst { it.id == songId }.also { check(it >= 0) }
-        repository.play(songs, index, title, toggleCurrent = songId != null)
-    }
-
-    internal suspend fun startSoundtrack(data: RecapData, title: String) {
-        repository.startSoundtrack(eligibleSongs(data), title)
-    }
-
-    private suspend fun eligibleSongs(data: RecapData): List<Song> {
-        val songs = repository.songs(data.songs.map { it.id }).filter {
-            !it.song.isPodcast && it.artists.none { artist -> artist.blockedAt != null }
-        }
-        check(songs.isNotEmpty())
-        return songs
-    }
-
-    internal suspend fun menu(entry: RecapEntry): RecapMenu = when (entry.kind) {
-        RecapEntryKind.SONG -> RecapMenu.SongMenu(checkNotNull(repository.song(entry.id)))
-        RecapEntryKind.ARTIST -> RecapMenu.ArtistMenu(checkNotNull(repository.artist(entry.id)))
-        RecapEntryKind.ALBUM -> RecapMenu.AlbumMenu(checkNotNull(repository.album(entry.id)))
-    }
+class RecapActionsUseCase @Inject constructor() {
+    internal fun attach(connection: PlayerConnection) {}
+    internal fun detach(connection: PlayerConnection) {}
+    internal fun releaseMute() {}
+    internal fun toggleMute() {}
+    internal fun playback(): Flow<RecapPlayback> = flowOf(RecapPlayback())
+    internal suspend fun share(data: RecapData, chapter: RecapChapter, font: Typeface): Uri = Uri.EMPTY
+    internal suspend fun play(data: RecapData, songId: String?, title: String) {}
+    internal suspend fun startSoundtrack(data: RecapData, title: String) {}
+    internal suspend fun menu(entry: RecapEntry): RecapMenu = throw UnsupportedOperationException("Recap disabled")
 }

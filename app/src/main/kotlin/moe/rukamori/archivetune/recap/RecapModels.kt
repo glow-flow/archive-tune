@@ -92,36 +92,4 @@ sealed interface RecapMonthState {
     @Immutable data class Error(val messageRes: Int) : RecapMonthState
 }
 
-data class RecapTotalsRow(val milliseconds: Long, val plays: Long, val tracks: Long)
-
-data class RecapRankedRow(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val artwork: String?,
-    val milliseconds: Long,
-    val plays: Long,
-)
-
-data class RecapDayHourRow(val day: String, val hour: Int, val milliseconds: Long)
-
-data class RecapMonthlyArtistRow(
-    val month: Int,
-    val id: String,
-    val title: String,
-    val artwork: String?,
-    val milliseconds: Long,
-    val plays: Long,
-)
-
-internal data class RecapSnapshot(
-    val firstTimestamp: Long?,
-    val totals: RecapTotalsRow,
-    val songs: List<RecapRankedRow>,
-    val artists: List<RecapRankedRow>,
-    val albums: List<RecapRankedRow>,
-    val dayHours: List<RecapDayHourRow>,
-    val monthlyArtists: List<RecapMonthlyArtistRow>,
-)
-
 internal data class RecapResult(val data: RecapData, val years: ImmutableList<Int>)

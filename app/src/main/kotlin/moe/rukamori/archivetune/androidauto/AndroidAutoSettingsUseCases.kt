@@ -8,66 +8,32 @@
 package moe.rukamori.archivetune.androidauto
 
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import javax.inject.Inject
 
-class AndroidAutoSettingsUseCases @Inject constructor(
-    private val repository: AndroidAutoSettingsRepository,
-) {
-    val configuration: Flow<AndroidAutoConfiguration> = repository.configuration
-    val networkState: Flow<AndroidAutoNetworkState> = repository.networkState
+class AndroidAutoSettingsUseCases @Inject constructor() {
+    val configuration: Flow<AndroidAutoConfiguration> = flowOf(AndroidAutoConfiguration())
+    val networkState: Flow<AndroidAutoNetworkState> = flowOf(AndroidAutoNetworkState())
 
-    fun observeSettings(): Flow<AndroidAutoSettingsSnapshot> = combine(
-        repository.configuration,
-        repository.connectionStatus,
-    ) { configuration, connectionStatus ->
+    fun observeSettings(): Flow<AndroidAutoSettingsSnapshot> = flowOf(
         AndroidAutoSettingsSnapshot(
-            configuration = configuration,
-            connectionStatus = connectionStatus,
-            hasLocalAudioPermission = repository.hasLocalAudioPermission(),
-        )
-    }
+            configuration = AndroidAutoConfiguration(),
+            connectionStatus = AndroidAutoConnectionStatus.DISCONNECTED,
+            hasLocalAudioPermission = false,
+        ),
+    )
 
-    fun currentConfiguration(): AndroidAutoConfiguration = repository.currentConfiguration()
-    fun hasLocalAudioPermission(): Boolean = repository.hasLocalAudioPermission()
+    fun currentConfiguration(): AndroidAutoConfiguration = AndroidAutoConfiguration()
+    fun hasLocalAudioPermission(): Boolean = false
+    fun isOnlinePlaybackAllowed(configuration: AndroidAutoConfiguration): Boolean = false
+    fun isRemoteArtworkAllowed(configuration: AndroidAutoConfiguration): Boolean = false
+    fun isOnlinePlaybackAllowed(configuration: AndroidAutoConfiguration, network: AndroidAutoNetworkState): Boolean = false
+    fun isRemoteArtworkAllowed(configuration: AndroidAutoConfiguration, network: AndroidAutoNetworkState): Boolean = false
 
-    fun isOnlinePlaybackAllowed(configuration: AndroidAutoConfiguration): Boolean =
-        isOnlinePlaybackAllowed(configuration, repository.currentNetworkState())
-
-    fun isRemoteArtworkAllowed(configuration: AndroidAutoConfiguration): Boolean =
-        isRemoteArtworkAllowed(configuration, repository.currentNetworkState())
-
-    fun isOnlinePlaybackAllowed(configuration: AndroidAutoConfiguration, network: AndroidAutoNetworkState): Boolean =
-        network.online && (configuration.meteredPlayback || !network.metered)
-
-    fun isRemoteArtworkAllowed(configuration: AndroidAutoConfiguration, network: AndroidAutoNetworkState): Boolean =
-        network.online && (configuration.meteredArtwork || !network.metered)
-
-    suspend fun setOnlineRecommendations(enabled: Boolean) = repository.setOnlineRecommendations(enabled)
-    suspend fun setOnlineVoiceSearch(enabled: Boolean) = repository.setOnlineVoiceSearch(enabled)
-    suspend fun setLocalSongs(enabled: Boolean) = repository.setLocalSongs(enabled)
-    suspend fun setMeteredPlayback(enabled: Boolean) = repository.setMeteredPlayback(enabled)
-    suspend fun setMeteredArtwork(enabled: Boolean) = repository.setMeteredArtwork(enabled)
-
-    suspend fun setAction(
-        slot: AndroidAutoActionSlot,
-        action: AndroidAutoCustomAction,
-        current: AndroidAutoConfiguration,
-    ) {
-        require(slot == AndroidAutoActionSlot.SECONDARY || action != AndroidAutoCustomAction.NONE)
-        val primary = when {
-            slot == AndroidAutoActionSlot.PRIMARY -> action
-            action != current.primaryAction -> current.primaryAction
-            current.secondaryAction != AndroidAutoCustomAction.NONE -> current.secondaryAction
-            action != AndroidAutoCustomAction.START_RADIO -> AndroidAutoCustomAction.START_RADIO
-            else -> AndroidAutoCustomAction.LIKE
-        }
-        val secondary = when {
-            slot == AndroidAutoActionSlot.SECONDARY -> action
-            action == current.secondaryAction -> current.primaryAction
-            else -> current.secondaryAction
-        }
-        require(primary != AndroidAutoCustomAction.NONE)
-        repository.setActions(primary, secondary)
-    }
+    suspend fun setOnlineRecommendations(enabled: Boolean) {}
+    suspend fun setOnlineVoiceSearch(enabled: Boolean) {}
+    suspend fun setLocalSongs(enabled: Boolean) {}
+    suspend fun setMeteredPlayback(enabled: Boolean) {}
+    suspend fun setMeteredArtwork(enabled: Boolean) {}
+    suspend fun setAction(slot: AndroidAutoActionSlot, action: AndroidAutoCustomAction, current: AndroidAutoConfiguration) {}
 }

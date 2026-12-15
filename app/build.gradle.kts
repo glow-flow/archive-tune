@@ -267,6 +267,7 @@ android {
 
     androidResources {
         generateLocaleConfig = true
+        localeFilters += listOf("en", "in", "id")
     }
 
     packaging {
@@ -345,15 +346,9 @@ dependencies {
 
     implementation(libs.shimmer)
 
-    // Glance Widget support
-    implementation("androidx.glance:glance:1.2.0")
-    implementation("androidx.glance:glance-appwidget:1.2.0")
-    implementation("androidx.glance:glance-material3:1.2.0")
-
     implementation(libs.media3)
     implementation("androidx.media3:media3-exoplayer-hls:${libs.versions.media3.get()}")
     implementation(libs.media3.session)
-    implementation(libs.car.app)
     implementation(libs.media3.okhttp)
     implementation("androidx.media3:media3-ui:${libs.versions.media3.get()}")
     implementation("androidx.media3:media3-ui-compose:${libs.versions.media3.get()}")
@@ -361,9 +356,7 @@ dependencies {
     add("gmsImplementation", libs.mediarouter)
     add("gmsImplementation", "com.google.android.gms:play-services-auth:22.0.0")
 
-
     implementation(libs.room.runtime)
-    implementation(libs.kuromoji.ipadic)
     ksp(libs.room.compiler)
     implementation(libs.room.ktx)
 
@@ -371,24 +364,12 @@ dependencies {
 
     implementation(libs.hilt)
     implementation(libs.re2j)
-    annotationProcessor(libs.kotlin.metadata.jvm)
     ksp(libs.hilt.compiler)
     ksp(libs.kotlin.metadata.jvm)
 
     implementation(project(":core"))
-    implementation(project(":lyrics:kugou"))
     implementation(project(":lyrics:lrclib"))
-    implementation(project(":lyrics:simpmusic"))
-    implementation(project(":lyrics:paxsenix"))
     implementation(project(":lyrics:betterlyrics"))
-    implementation(project(":lyrics:unison"))
-    implementation(project(":lyrics:youlyplus"))
-    implementation(project(":lyrics:lrcred"))
-    implementation(project(":lyrics:binimum"))
-    implementation(project(":lyrics:megalobiz"))
-    implementation(project(":lastfm"))
-    implementation(project(":canvas"))
-    implementation(project(":shazamkit"))
     implementation(project(":spotifycore"))
     implementation(project(":morideobfuscator"))
     implementation(project(":modules"))
@@ -400,12 +381,6 @@ dependencies {
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.serialization.json)
     implementation(libs.ktor.client.websockets)
-    implementation(libs.ktor.server.core)
-    implementation(libs.ktor.server.cio)
-    implementation(libs.ktor.server.websockets)
-    implementation(libs.ktor.server.content.negotiation)
-
-    coreLibraryDesugaring(libs.desugaring)
 
     implementation(libs.timber)
     testImplementation(libs.junit)

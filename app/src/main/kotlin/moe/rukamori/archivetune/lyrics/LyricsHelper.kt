@@ -34,20 +34,8 @@ import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import moe.rukamori.archivetune.constants.EnableBetterLyricsKey
 import moe.rukamori.archivetune.constants.EnableBetterLyricsPortatoKey
-import moe.rukamori.archivetune.constants.EnableBinimumLyricsKey
-import moe.rukamori.archivetune.constants.EnableKugouKey
 import moe.rukamori.archivetune.constants.EnableLrcLibKey
-import moe.rukamori.archivetune.constants.EnableLrcRedLyricsKey
-import moe.rukamori.archivetune.constants.EnableMegalobizLyricsKey
-import moe.rukamori.archivetune.constants.EnablePaxsenixAppleMusicLyricsKey
-import moe.rukamori.archivetune.constants.EnablePaxsenixLyricsKey
-import moe.rukamori.archivetune.constants.EnablePaxsenixMusixmatchLyricsKey
-import moe.rukamori.archivetune.constants.EnablePaxsenixSpotifyLyricsKey
-import moe.rukamori.archivetune.constants.EnableSimpMusicLyricsKey
-import moe.rukamori.archivetune.constants.EnableUnisonLyricsKey
-import moe.rukamori.archivetune.constants.EnableYouLyPlusLyricsKey
 import moe.rukamori.archivetune.constants.LyricsProviderOrderKey
-import moe.rukamori.archivetune.constants.PaxsenixApiKeyKey
 import moe.rukamori.archivetune.constants.PreferredLyricsProvider
 import moe.rukamori.archivetune.constants.deserializeLyricsProviderOrder
 import moe.rukamori.archivetune.db.entities.LyricsEntity.Companion.LYRICS_NOT_FOUND
@@ -73,17 +61,7 @@ class LyricsHelper
             listOf(
                 BetterLyricsProvider,
                 BetterLyricsPortatoProvider,
-                YouLyPlusLyricsProvider,
-                BinimumLyricsProvider,
-                LrcRedLyricsProvider,
                 LrcLibLyricsProvider,
-                KuGouLyricsProvider,
-                MegalobizLyricsProvider,
-                SimpMusicLyricsProvider,
-                UnisonLyricsProvider,
-                PaxsenixAppleMusicLyricsProvider,
-                PaxsenixSpotifyLyricsProvider,
-                PaxsenixMusixmatchLyricsProvider,
                 YouTubeSubtitleLyricsProvider,
                 YouTubeLyricsProvider,
             )
@@ -92,17 +70,7 @@ class LyricsHelper
             mapOf(
                 BetterLyricsProvider to EnableBetterLyricsKey,
                 BetterLyricsPortatoProvider to EnableBetterLyricsPortatoKey,
-                YouLyPlusLyricsProvider to EnableYouLyPlusLyricsKey,
-                BinimumLyricsProvider to EnableBinimumLyricsKey,
-                LrcRedLyricsProvider to EnableLrcRedLyricsKey,
                 LrcLibLyricsProvider to EnableLrcLibKey,
-                KuGouLyricsProvider to EnableKugouKey,
-                MegalobizLyricsProvider to EnableMegalobizLyricsKey,
-                SimpMusicLyricsProvider to EnableSimpMusicLyricsKey,
-                UnisonLyricsProvider to EnableUnisonLyricsKey,
-                PaxsenixAppleMusicLyricsProvider to EnablePaxsenixAppleMusicLyricsKey,
-                PaxsenixSpotifyLyricsProvider to EnablePaxsenixSpotifyLyricsKey,
-                PaxsenixMusixmatchLyricsProvider to EnablePaxsenixMusixmatchLyricsKey,
             )
 
         private val defaultEnabledProviders =
@@ -110,13 +78,6 @@ class LyricsHelper
                 LrcLibLyricsProvider,
                 BetterLyricsProvider,
                 YouTubeLyricsProvider,
-            )
-
-        private val paxsenixProviders =
-            setOf(
-                PaxsenixAppleMusicLyricsProvider,
-                PaxsenixSpotifyLyricsProvider,
-                PaxsenixMusixmatchLyricsProvider,
             )
 
         private val cacheLock = Any()
@@ -447,32 +408,16 @@ class LyricsHelper
             val providerMap: Map<PreferredLyricsProvider, LyricsProvider> =
                 mapOf(
                     PreferredLyricsProvider.LRCLIB to LrcLibLyricsProvider,
-                    PreferredLyricsProvider.KUGOU to KuGouLyricsProvider,
-                    PreferredLyricsProvider.MEGALOBIZ to MegalobizLyricsProvider,
                     PreferredLyricsProvider.BETTER_LYRICS to BetterLyricsProvider,
                     PreferredLyricsProvider.BETTER_LYRICS_PORTATO to BetterLyricsPortatoProvider,
-                    PreferredLyricsProvider.YOULY_PLUS to YouLyPlusLyricsProvider,
-                    PreferredLyricsProvider.BINIMUM to BinimumLyricsProvider,
-                    PreferredLyricsProvider.LRC_RED to LrcRedLyricsProvider,
-                    PreferredLyricsProvider.SIMPMUSIC to SimpMusicLyricsProvider,
-                    PreferredLyricsProvider.PAXSENIX_APPLE_MUSIC to PaxsenixAppleMusicLyricsProvider,
-                    PreferredLyricsProvider.PAXSENIX_SPOTIFY to PaxsenixSpotifyLyricsProvider,
-                    PreferredLyricsProvider.PAXSENIX_MUSIXMATCH to PaxsenixMusixmatchLyricsProvider,
-                    PreferredLyricsProvider.UNISON to UnisonLyricsProvider,
                 )
             val userOrdered = orderedEnums.mapNotNull { providerMap[it] }
             val rest = baseProviders.filterNot { it in userOrdered }
-            val paxsenixEnabled = preferences[EnablePaxsenixLyricsKey] ?: false
-            val paxsenixApiKeyConfigured = !preferences[PaxsenixApiKeyKey].isNullOrBlank()
             val moduleProviders = moduleProviders()
             return moduleProviders + (userOrdered + rest).distinct().filter { provider ->
                 val defaultEnabled = provider in defaultEnabledProviders
-                val providerEnabled =
-                    providerPreferenceKeys[provider]?.let { key -> preferences[key] ?: defaultEnabled }
-                        ?: defaultEnabled
-                val paxsenixProviderEnabled =
-                    provider !in paxsenixProviders || (paxsenixEnabled && paxsenixApiKeyConfigured)
-                providerEnabled && paxsenixProviderEnabled
+                providerPreferenceKeys[provider]?.let { key -> preferences[key] ?: defaultEnabled }
+                    ?: defaultEnabled
             }
         }
 

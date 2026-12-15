@@ -12,7 +12,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import moe.rukamori.archivetune.lastfm.LastFM
 import moe.rukamori.archivetune.models.MediaMetadata
 import timber.log.Timber
 import kotlin.math.min
@@ -118,51 +117,11 @@ class ScrobbleManager(
     }
 
     private fun scrobbleSong(metadata: MediaMetadata) {
-        scope.launch {
-            val (track, artist) =
-                normalizeScrobbleMetadata(
-                    title = metadata.title,
-                    artists = metadata.artists.map { it.name },
-                )
-            LastFM
-                .scrobble(
-                    artist = artist,
-                    track = track,
-                    duration = metadata.duration,
-                    timestamp = songStartedAt,
-                    album = metadata.album?.title,
-                ).onSuccess {
-                    Timber
-                        .tag(
-                            "ScrobbleManager",
-                        ).d("Scrobbled: $track by $artist")
-                }.onFailure { throwable ->
-                    if (throwable is CancellationException) throw throwable
-                    Timber.tag("ScrobbleManager").e(throwable, "Failed to scrobble: $track")
-                }
-        }
+        // Last.fm scrobbling disabled in Super-Lite
     }
 
     private fun updateNowPlaying(metadata: MediaMetadata) {
-        scope.launch {
-            val (track, artist) =
-                normalizeScrobbleMetadata(
-                    title = metadata.title,
-                    artists = metadata.artists.map { it.name },
-                )
-            LastFM
-                .updateNowPlaying(
-                    artist = artist,
-                    track = track,
-                    album = metadata.album?.title,
-                    duration = metadata.duration,
-                ).onSuccess {
-                    Timber.tag("ScrobbleManager").d("Updated now playing: $track")
-                }.onFailure { throwable ->
-                    if (throwable is CancellationException) throw throwable
-                    Timber.tag("ScrobbleManager").e(throwable, "Failed to update now playing: $track")
-                }
-        }
+        // Last.fm now playing disabled in Super-Lite
     }
 
     fun onPlayerStateChanged(

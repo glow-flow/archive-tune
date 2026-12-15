@@ -25,7 +25,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.LastFmProvider
-import moe.rukamori.archivetune.lastfm.LastFM
 import moe.rukamori.archivetune.scrobbling.LastFmServiceConfig
 import moe.rukamori.archivetune.scrobbling.LastFmSettingsData
 import moe.rukamori.archivetune.scrobbling.LoginLastFmUseCase
@@ -112,9 +111,9 @@ enum class LastFmTimingSetting {
 @Immutable
 data class LastFmTimingEditorUiModel(
     val setting: LastFmTimingSetting? = null,
-    val minTrackDurationSeconds: Int = LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION,
-    val scrobbleDelayPercent: Float = LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT,
-    val scrobbleDelaySeconds: Int = LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS,
+    val minTrackDurationSeconds: Int = 30,
+    val scrobbleDelayPercent: Float = 0.5f,
+    val scrobbleDelaySeconds: Int = 180,
 ) {
     val visible: Boolean
         get() = setting != null
@@ -398,31 +397,18 @@ class LastFmSettingsViewModel
                 timingEditor = this.timingEditor,
             )
 
-        private fun Throwable.loginErrorResId(): Int =
-            when (this) {
-                is LastFM.LastFmException -> {
-                    when (code) {
-                        4 -> R.string.lastfm_login_invalid_credentials
-                        10 -> R.string.lastfm_login_invalid_api_key
-                        13 -> R.string.lastfm_login_authentication_error
-                        26 -> R.string.lastfm_login_api_key_suspended
-                        else -> R.string.lastfm_login_failed
-                    }
-                }
-
-                else -> {
-                    val message = message.orEmpty()
-                    if (
-                        message.contains("network", ignoreCase = true) ||
-                        message.contains("connect", ignoreCase = true) ||
-                        message.contains("timeout", ignoreCase = true)
-                    ) {
-                        R.string.lastfm_login_network_error
-                    } else {
-                        R.string.lastfm_login_failed
-                    }
-                }
+        private fun Throwable.loginErrorResId(): Int {
+            val message = message.orEmpty()
+            return if (
+                message.contains("network", ignoreCase = true) ||
+                message.contains("connect", ignoreCase = true) ||
+                message.contains("timeout", ignoreCase = true)
+            ) {
+                R.string.lastfm_login_network_error
+            } else {
+                R.string.lastfm_login_failed
             }
+        }
     }
 
 private data class LastFmSettingsStatePayload(

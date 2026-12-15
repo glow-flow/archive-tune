@@ -10,7 +10,6 @@ package moe.rukamori.archivetune.lyrics
 import android.icu.text.Transliterator
 import android.text.format.DateUtils
 import androidx.compose.runtime.Immutable
-import com.atilika.kuromoji.ipadic.Tokenizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.betterlyrics.QRCParser
@@ -385,11 +384,6 @@ object LyricsUtils {
                     "ᇂᄀ" to "k",
                 ),
         )
-
-    // Lazy initialized Tokenizer
-    private val kuromojiTokenizer: Tokenizer by lazy {
-        Tokenizer()
-    }
 
     fun isTtml(lyrics: String): Boolean {
         val trimmed = normalizeLyricsText(lyrics)
@@ -875,35 +869,23 @@ object LyricsUtils {
     }
 
     /**
-     * Romanizes Japanese text using Kuromoji Tokenizer and the optimized katakanaToRomaji function.
-     * Runs on Dispatchers.Default for CPU-intensive work.
-     * Expected impact: Faster tokenization due to reused Tokenizer instance and faster
-     * per-token romanization.
+     * Lightweight pure-Kotlin Japanese romanization (no Kuromoji IPADIC dictionary).
+     * Converts Hiragana and Katakana directly to Romaji while leaving Kanji intact.
      */
     suspend fun romanizeJapanese(text: String): String =
         withContext(Dispatchers.Default) {
-            // Use the lazily initialized tokenizer
-            val tokens = kuromojiTokenizer.tokenize(text)
-
-            val romanizedTokens =
-                tokens.mapIndexed { index, token ->
-                    val currentReading =
-                        if (token.reading.isNullOrEmpty() || token.reading == "*") {
-                            token.surface
+            if (text.isEmpty()) return@withContext ""
+            val normalized =
+                buildString(text.length) {
+                    for (ch in text) {
+                        if (ch in '\u3041'..'\u3096') {
+                            append((ch.code + 0x60).toChar())
                         } else {
-                            token.reading
+                            append(ch)
                         }
-
-                    // Pass the next token's reading for sokuon handling if applicable
-                    val nextTokenReading =
-                        if (index + 1 < tokens.size) {
-                            tokens[index + 1].reading?.takeIf { it.isNotEmpty() && it != "*" } ?: tokens[index + 1].surface
-                        } else {
-                            null
-                        }
-                    katakanaToRomaji(currentReading, nextTokenReading)
+                    }
                 }
-            romanizedTokens.joinToString(" ")
+            katakanaToRomaji(normalized, null)
         }
 
     /**
@@ -938,7 +920,7 @@ object LyricsUtils {
 
             // Handle sokuon (ッ) - gemination
             if (!consumed && katakana[i] == 'ッ') {
-                val nextCharToDouble = nextKatakana?.getOrNull(0)
+                val nextCharToDouble = katakana.getOrNull(i + 1) ?: nextKatakana?.getOrNull(0)
                 if (nextCharToDouble != null) {
                     val nextCharRomaji =
                         KANA_ROMAJI_MAP[nextCharToDouble.toString()]?.getOrNull(0)?.toString()

@@ -7,78 +7,41 @@
 
 package moe.rukamori.archivetune.ai
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import moe.rukamori.archivetune.constants.AiApiValidationStatus
 import moe.rukamori.archivetune.constants.AiProvider
 import javax.inject.Inject
 
-class ObserveAiIntegrationSettingsUseCase
-    @Inject
-    constructor(
-        private val repository: AiIntegrationSettingsRepository,
-    ) {
-        operator fun invoke(): Flow<AiIntegrationSettingsData> = repository.observeSettings()
-    }
+class ObserveAiIntegrationSettingsUseCase @Inject constructor() {
+    operator fun invoke(): Flow<AiIntegrationSettingsData> = flowOf(
+        AiIntegrationSettingsData(
+            provider = AiProvider.NONE,
+            apiKey = "",
+            customEndpoint = "",
+            validationStatus = AiApiValidationStatus.UNKNOWN,
+            selectedModel = "",
+            customModel = "",
+            customPrompt = "",
+            requestParameters = "",
+        ),
+    )
+}
 
-class UpdateAiIntegrationSettingsUseCase
-    @Inject
-    constructor(
-        private val repository: AiIntegrationSettingsRepository,
-    ) {
-        suspend fun setProvider(provider: AiProvider) {
-            repository.setProvider(provider)
-        }
+class UpdateAiIntegrationSettingsUseCase @Inject constructor() {
+    suspend fun setProvider(provider: AiProvider) {}
+    suspend fun setApiKey(apiKey: String) {}
+    suspend fun setCustomEndpoint(endpoint: String) {}
+    suspend fun setSelectedModel(model: String) {}
+    suspend fun setCustomModel(model: String) {}
+    suspend fun setCustomPrompt(prompt: String) {}
+    suspend fun setRequestParameters(value: String) {}
+}
 
-        suspend fun setApiKey(apiKey: String) {
-            repository.setApiKey(apiKey)
-        }
+class FetchAiModelsUseCase @Inject constructor() {
+    suspend operator fun invoke(config: AiServiceConfig): List<AiModelOption> = emptyList()
+}
 
-        suspend fun setCustomEndpoint(endpoint: String) {
-            repository.setCustomEndpoint(endpoint)
-        }
-
-        suspend fun setSelectedModel(model: String) {
-            repository.setSelectedModel(model)
-        }
-
-        suspend fun setCustomModel(model: String) {
-            repository.setCustomModel(model)
-        }
-
-        suspend fun setCustomPrompt(prompt: String) {
-            repository.setCustomPrompt(prompt)
-        }
-
-        suspend fun setRequestParameters(value: String) {
-            repository.setRequestParameters(value)
-        }
-    }
-
-class FetchAiModelsUseCase
-    @Inject
-    constructor(
-        private val repository: AiIntegrationSettingsRepository,
-    ) {
-        suspend operator fun invoke(config: AiServiceConfig): List<AiModelOption> =
-            repository.fetchModels(config)
-    }
-
-class TestAiIntegrationUseCase
-    @Inject
-    constructor(
-        private val repository: AiIntegrationSettingsRepository,
-    ) {
-        suspend operator fun invoke(): Boolean {
-            val config = repository.currentSettings().toServiceConfig()
-            try {
-                repository.test(config)
-                return repository.setValidationStatus(AiApiValidationStatus.SUCCESS, config)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (repository.setValidationStatus(AiApiValidationStatus.FAILED, config)) throw e
-                return false
-            }
-        }
-    }
+class TestAiIntegrationUseCase @Inject constructor() {
+    suspend operator fun invoke(): Boolean = false
+}

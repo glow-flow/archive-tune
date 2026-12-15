@@ -27,23 +27,11 @@ data class AiContentFilterPolicy(
     val blockedChannelKeys: Set<String>,
 ) {
     companion object {
-        val Disabled =
-            AiContentFilterPolicy(
-                enabled = false,
-                blockedChannelKeys = emptySet(),
-            )
+        val Disabled = AiContentFilterPolicy(enabled = false, blockedChannelKeys = emptySet())
     }
 }
 
-data class AiChannelLists(
-    val blocklist: Set<String>,
-    val warnlist: Set<String>,
-)
-
 sealed interface AiContentFilterRefreshResult {
-    data class Success(
-        val status: AiContentFilterStatus,
-    ) : AiContentFilterRefreshResult
-
+    data class Success(val status: AiContentFilterStatus) : AiContentFilterRefreshResult
     data object Unavailable : AiContentFilterRefreshResult
 }

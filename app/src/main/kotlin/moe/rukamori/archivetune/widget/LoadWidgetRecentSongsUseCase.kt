@@ -18,22 +18,8 @@ internal data class WidgetRecentSong(
     val thumbnailUrl: String?,
 )
 
-internal class LoadWidgetRecentSongsUseCase
-    @Inject
-    constructor(
-        private val repository: WidgetInsightsRepository,
-    ) {
-        suspend operator fun invoke(limit: Int = WidgetRecentSongLimit): List<WidgetRecentSong> =
-            repository
-                .recentSongs(limit = limit)
-                .map { song ->
-                    WidgetRecentSong(
-                        id = song.id,
-                        title = song.song.title,
-                        artist = song.artists.joinToString { it.name },
-                        thumbnailUrl = song.song.thumbnailUrl?.takeIf { it.isNotBlank() },
-                    )
-                }
-    }
+internal class LoadWidgetRecentSongsUseCase @Inject constructor() {
+    suspend operator fun invoke(limit: Int = WidgetRecentSongLimit): List<WidgetRecentSong> = emptyList()
+}
 
 internal const val WidgetRecentSongLimit = 10

@@ -7,30 +7,11 @@
 
 package moe.rukamori.archivetune.scrobbling
 
-import android.content.Context
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 import moe.rukamori.archivetune.BuildConfig
-import moe.rukamori.archivetune.constants.EnableLastFMScrobblingKey
-import moe.rukamori.archivetune.constants.LastFMApiKeyOverrideKey
-import moe.rukamori.archivetune.constants.LastFMCustomEndpointKey
-import moe.rukamori.archivetune.constants.LastFMProviderKey
-import moe.rukamori.archivetune.constants.LastFMSecretOverrideKey
-import moe.rukamori.archivetune.constants.LastFMSessionKey
-import moe.rukamori.archivetune.constants.LastFMUseNowPlaying
-import moe.rukamori.archivetune.constants.LastFMUsernameKey
 import moe.rukamori.archivetune.constants.LastFmProvider
-import moe.rukamori.archivetune.constants.ScrobbleDelayPercentKey
-import moe.rukamori.archivetune.constants.ScrobbleDelaySecondsKey
-import moe.rukamori.archivetune.constants.ScrobbleMinSongDurationKey
-import moe.rukamori.archivetune.extensions.toEnum
-import moe.rukamori.archivetune.lastfm.LastFM
-import moe.rukamori.archivetune.lastfm.models.Authentication
-import moe.rukamori.archivetune.utils.dataStore
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -59,46 +40,27 @@ data class LastFmServiceConfig(
     val endpointValid: Boolean,
 ) {
     val initialized: Boolean
-        get() = endpointValid && apiKey.isNotBlank() && secret.isNotBlank()
+        get() = false
 
-    val mobileSessionAuthMode: LastFM.MobileSessionAuthMode
-        get() =
-            when (provider) {
-                LastFmProvider.LIBREFM -> LastFM.MobileSessionAuthMode.LEGACY_AUTH_TOKEN
-                LastFmProvider.LASTFM,
-                LastFmProvider.CUSTOM,
-                -> LastFM.MobileSessionAuthMode.PASSWORD
-            }
-
-    fun apply(sessionKey: String?) {
-        LastFM.configure(
-            endpoint = endpoint,
-            apiKey = apiKey,
-            secret = secret,
-            sessionKey = sessionKey.takeIf { endpointValid },
-        )
-    }
+    fun apply(sessionKey: String?) = Unit
 
     companion object {
+        private const val DEFAULT_ENDPOINT = "https://ws.audioscrobbler.com/2.0/"
+        private const val LIBREFM_ENDPOINT = "https://libre.fm/2.0/"
+
         fun fromPreferences(
             preferences: Preferences,
             defaultApiKey: String = BuildConfig.LASTFM_API_KEY,
             defaultSecret: String = BuildConfig.LASTFM_SECRET,
-        ): LastFmServiceConfig {
-            val provider = preferences[LastFMProviderKey].toEnum(LastFmProvider.LASTFM)
-            val customEndpoint = preferences[LastFMCustomEndpointKey].orEmpty()
-            val apiKeyOverride = preferences[LastFMApiKeyOverrideKey].orEmpty()
-            val secretOverride = preferences[LastFMSecretOverrideKey].orEmpty()
-
-            return fromValues(
-                provider = provider,
-                customEndpoint = customEndpoint,
-                apiKeyOverride = apiKeyOverride,
-                secretOverride = secretOverride,
+        ): LastFmServiceConfig =
+            fromValues(
+                provider = LastFmProvider.LASTFM,
+                customEndpoint = "",
+                apiKeyOverride = "",
+                secretOverride = "",
                 defaultApiKey = defaultApiKey,
                 defaultSecret = defaultSecret,
             )
-        }
 
         fun fromValues(
             provider: LastFmProvider,
@@ -108,179 +70,67 @@ data class LastFmServiceConfig(
             defaultApiKey: String = BuildConfig.LASTFM_API_KEY,
             defaultSecret: String = BuildConfig.LASTFM_SECRET,
         ): LastFmServiceConfig {
-            val normalizedCustomEndpoint = normalizeEndpointOrNull(customEndpoint)
+            val normalized = normalizeEndpointOrNull(customEndpoint)
             val endpoint =
                 when (provider) {
-                    LastFmProvider.LASTFM -> LastFM.DEFAULT_API_ENDPOINT
-                    LastFmProvider.LIBREFM -> LastFM.LIBREFM_API_ENDPOINT
-                    LastFmProvider.CUSTOM -> normalizedCustomEndpoint ?: LastFM.DEFAULT_API_ENDPOINT
+                    LastFmProvider.LASTFM -> DEFAULT_ENDPOINT
+                    LastFmProvider.LIBREFM -> LIBREFM_ENDPOINT
+                    LastFmProvider.CUSTOM -> normalized ?: DEFAULT_ENDPOINT
                 }
-            val endpointValid = provider != LastFmProvider.CUSTOM || normalizedCustomEndpoint != null
-            val apiKey =
-                when (provider) {
-                    LastFmProvider.LASTFM -> defaultApiKey
-
-                    LastFmProvider.LIBREFM,
-                    LastFmProvider.CUSTOM,
-                    -> apiKeyOverride.ifBlank { LastFM.FALLBACK_COMPAT_API_KEY }
-                }
-            val secret =
-                when (provider) {
-                    LastFmProvider.LASTFM -> defaultSecret
-
-                    LastFmProvider.LIBREFM,
-                    LastFmProvider.CUSTOM,
-                    -> secretOverride.ifBlank { LastFM.FALLBACK_COMPAT_SECRET }
-                }
-
             return LastFmServiceConfig(
                 provider = provider,
                 customEndpoint = customEndpoint,
                 apiKeyOverride = apiKeyOverride,
                 secretOverride = secretOverride,
                 endpoint = endpoint,
-                apiKey = apiKey,
-                secret = secret,
-                endpointValid = endpointValid,
+                apiKey = apiKeyOverride.ifBlank { defaultApiKey },
+                secret = secretOverride.ifBlank { defaultSecret },
+                endpointValid = provider != LastFmProvider.CUSTOM || normalized != null,
             )
         }
 
-        fun normalizeEndpointOrNull(endpoint: String): String? = runCatching { LastFM.normalizeEndpoint(endpoint) }.getOrNull()
+        fun normalizeEndpointOrNull(endpoint: String): String? =
+            endpoint.trim().takeIf { it.startsWith("https://") || it.startsWith("http://") }
     }
 }
 
 @Singleton
-class LastFmSettingsRepository
-    @Inject
-    constructor(
-        @ApplicationContext private val context: Context,
-    ) {
-        fun observeSettings(): Flow<LastFmSettingsData> = context.dataStore.data.map(::settingsFromPreferences)
+class LastFmSettingsRepository @Inject constructor() {
+    private val defaultSettings =
+        LastFmSettingsData(
+            serviceConfig = LastFmServiceConfig.fromValues(LastFmProvider.LASTFM, "", "", ""),
+            username = "",
+            sessionKey = "",
+            scrobblingEnabled = false,
+            nowPlayingEnabled = false,
+            minTrackDurationSeconds = 30,
+            scrobbleDelayPercent = 0.5f,
+            scrobbleDelaySeconds = 180,
+        )
 
-        suspend fun login(
-            username: String,
-            password: String,
-        ): Result<Authentication> {
-            val current = context.dataStore.data.first()
-            val settings = settingsFromPreferences(current)
-            if (!settings.serviceConfig.initialized) {
-                return Result.failure(LastFM.LastFmException(10, "Service is not configured"))
-            }
+    fun observeSettings(): Flow<LastFmSettingsData> = flowOf(defaultSettings)
 
-            settings.serviceConfig.apply(sessionKey = null)
-            return LastFM
-                .getMobileSession(
-                    username = username.trim(),
-                    password = password,
-                    authMode = settings.serviceConfig.mobileSessionAuthMode,
-                )
-                .onSuccess { authentication ->
-                    context.dataStore.edit { preferences ->
-                        preferences[LastFMUsernameKey] = authentication.session.name
-                        preferences[LastFMSessionKey] = authentication.session.key
-                    }
-                    LastFM.sessionKey = authentication.session.key
-                }
-        }
+    suspend fun login(
+        username: String,
+        password: String,
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("Scrobbling disabled"))
 
-        suspend fun logout() {
-            context.dataStore.edit { preferences ->
-                clearSession(preferences)
-            }
-            LastFM.sessionKey = null
-        }
+    suspend fun logout() = Unit
 
-        suspend fun saveServiceConfig(
-            provider: LastFmProvider,
-            customEndpoint: String,
-            apiKeyOverride: String,
-            secretOverride: String,
-        ): LastFmServiceConfig? {
-            val normalizedEndpoint =
-                if (provider == LastFmProvider.CUSTOM) {
-                    LastFmServiceConfig.normalizeEndpointOrNull(customEndpoint) ?: return null
-                } else {
-                    customEndpoint.trim()
-                }
-            val nextApiKey = apiKeyOverride.trim()
-            val nextSecret = secretOverride.trim()
-            var nextConfig: LastFmServiceConfig? = null
+    suspend fun saveServiceConfig(
+        provider: LastFmProvider,
+        customEndpoint: String,
+        apiKeyOverride: String,
+        secretOverride: String,
+    ): LastFmServiceConfig? = null
 
-            context.dataStore.edit { preferences ->
-                val previous = LastFmServiceConfig.fromPreferences(preferences)
-                val changed =
-                    previous.provider != provider ||
-                        previous.customEndpoint != normalizedEndpoint ||
-                        previous.apiKeyOverride != nextApiKey ||
-                        previous.secretOverride != nextSecret
+    suspend fun setScrobblingEnabled(enabled: Boolean) = Unit
 
-                preferences[LastFMProviderKey] = provider.name
-                preferences[LastFMCustomEndpointKey] = normalizedEndpoint
-                preferences[LastFMApiKeyOverrideKey] = nextApiKey
-                preferences[LastFMSecretOverrideKey] = nextSecret
+    suspend fun setNowPlayingEnabled(enabled: Boolean) = Unit
 
-                if (changed) {
-                    clearSession(preferences)
-                    preferences[EnableLastFMScrobblingKey] = false
-                    preferences[LastFMUseNowPlaying] = false
-                }
+    suspend fun setMinTrackDurationSeconds(value: Int) = Unit
 
-                nextConfig = LastFmServiceConfig.fromPreferences(preferences)
-            }
+    suspend fun setScrobbleDelayPercent(value: Float) = Unit
 
-            nextConfig?.apply(sessionKey = null)
-            return nextConfig
-        }
-
-        suspend fun setScrobblingEnabled(enabled: Boolean) {
-            context.dataStore.edit { preferences ->
-                preferences[EnableLastFMScrobblingKey] = enabled
-                if (!enabled) {
-                    preferences[LastFMUseNowPlaying] = false
-                }
-            }
-        }
-
-        suspend fun setNowPlayingEnabled(enabled: Boolean) {
-            context.dataStore.edit { preferences ->
-                preferences[LastFMUseNowPlaying] = enabled
-            }
-        }
-
-        suspend fun setMinTrackDurationSeconds(value: Int) {
-            context.dataStore.edit { preferences ->
-                preferences[ScrobbleMinSongDurationKey] = value
-            }
-        }
-
-        suspend fun setScrobbleDelayPercent(value: Float) {
-            context.dataStore.edit { preferences ->
-                preferences[ScrobbleDelayPercentKey] = value
-            }
-        }
-
-        suspend fun setScrobbleDelaySeconds(value: Int) {
-            context.dataStore.edit { preferences ->
-                preferences[ScrobbleDelaySecondsKey] = value
-            }
-        }
-
-        private fun settingsFromPreferences(preferences: Preferences): LastFmSettingsData {
-            val serviceConfig = LastFmServiceConfig.fromPreferences(preferences)
-            return LastFmSettingsData(
-                serviceConfig = serviceConfig,
-                username = preferences[LastFMUsernameKey].orEmpty(),
-                sessionKey = preferences[LastFMSessionKey].orEmpty(),
-                scrobblingEnabled = preferences[EnableLastFMScrobblingKey] ?: false,
-                nowPlayingEnabled = preferences[LastFMUseNowPlaying] ?: false,
-                minTrackDurationSeconds = preferences[ScrobbleMinSongDurationKey] ?: LastFM.DEFAULT_SCROBBLE_MIN_SONG_DURATION,
-                scrobbleDelayPercent = preferences[ScrobbleDelayPercentKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_PERCENT,
-                scrobbleDelaySeconds = preferences[ScrobbleDelaySecondsKey] ?: LastFM.DEFAULT_SCROBBLE_DELAY_SECONDS,
-            )
-        }
-
-        private fun clearSession(preferences: androidx.datastore.preferences.core.MutablePreferences) {
-            preferences.remove(LastFMUsernameKey)
-            preferences.remove(LastFMSessionKey)
-        }
-    }
+    suspend fun setScrobbleDelaySeconds(value: Int) = Unit
+}

@@ -8,12 +8,25 @@
 package moe.rukamori.archivetune.cast
 
 import android.content.Context
+import androidx.media3.common.Player
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 object CastPlaybackRepositoryLocator {
-    @Volatile private var repository: CastPlaybackRepository? = null
+    private val noOpRepository =
+        object : CastPlaybackRepository {
+            override val screenState: StateFlow<CastScreenState> = MutableStateFlow(CastScreenState.Empty)
 
-    fun get(context: Context): CastPlaybackRepository =
-        repository ?: synchronized(this) {
-            repository ?: DefaultCastPlaybackRepository(context.applicationContext).also { repository = it }
+            override fun createPlayer(
+                context: Context,
+                localPlayer: Player,
+                mediaItemResolver: CastMediaItemResolver,
+            ): Player = localPlayer
+
+            override fun disconnect() = Unit
+
+            override fun setVolume(volume: Float) = Unit
         }
+
+    fun get(context: Context): CastPlaybackRepository = noOpRepository
 }
