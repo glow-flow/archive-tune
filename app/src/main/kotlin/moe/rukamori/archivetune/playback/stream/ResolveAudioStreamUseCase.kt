@@ -26,6 +26,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.future
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -314,11 +315,30 @@ class ResolveAudioStreamUseCase
                 throw cause
             } catch (throwable: CancellationException) {
                 future.cancel(true)
+                val cause = throwable.cause
+                Timber.tag(TAG).w(
+                    throwable,
+                    "Resolution cancelled mediaId=%s elapsedMs=%d cause=%s",
+                    request.mediaId,
+                    SystemClock.elapsedRealtime() - startedAt,
+                    cause?.javaClass?.simpleName,
+                )
+                if (cause is TimeoutCancellationException) {
+                    throw SocketTimeoutException("Stream resolution timed out").apply {
+                        initCause(cause)
+                    }
+                }
                 throw InterruptedIOException("Audio stream resolution was cancelled").apply {
                     initCause(throwable)
                 }
             } catch (throwable: Throwable) {
                 future.cancel(true)
+                Timber.tag(TAG).w(
+                    throwable,
+                    "Resolution failed mediaId=%s elapsedMs=%d",
+                    request.mediaId,
+                    SystemClock.elapsedRealtime() - startedAt,
+                )
                 throw throwable
             }
         }
@@ -449,6 +469,9 @@ class ResolveAudioStreamUseCase
             request: AudioStreamRequest,
             priority: StreamResolutionPriority,
         ): ResolvedAudioStream {
+            scope.launch {
+                runCatching { youtubeiRepository.preWarm() }
+            }
             val resolvedAuthState =
                 YTPlayerUtils.ensureYoutubeiPoTokensForPlayback(
                     videoId = request.mediaId,
@@ -585,7 +608,7 @@ class ResolveAudioStreamUseCase
             const val TAG = "AudioStreamResolver"
             const val STREAM_EXPIRY_SAFETY_MS = 60_000L
             const val MAX_CACHE_ENTRIES = 256
-            const val RESOLVE_BLOCKING_TIMEOUT_SECONDS = 15L
-            const val RESOLVE_UNCACHED_TIMEOUT_MS = 12_000L
+            const val RESOLVE_BLOCKING_TIMEOUT_SECONDS = 50L
+            const val RESOLVE_UNCACHED_TIMEOUT_MS = 45_000L
         }
     }

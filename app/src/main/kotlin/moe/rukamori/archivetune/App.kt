@@ -209,12 +209,6 @@ class App :
 
     private fun initializeDeferredAsync() {
         applicationScope.launch(Dispatchers.IO) {
-            delay(1_500L)
-            runCatching { youtubeiStreamRepository.preWarm() }
-                .onFailure { if (it is CancellationException) throw it }
-        }
-
-        applicationScope.launch(Dispatchers.IO) {
             try {
                 val prefs = dataStore.data.first()
 
@@ -306,9 +300,14 @@ class App :
                     YTPlayerUtils.clearPlaybackAuthCaches()
                     BotGuardTokenGenerator.invalidateAll()
                     youtubeiStreamRepository.invalidateSessions()
-                    delay(2_000L)
-                    runCatching { YTPlayerUtils.preWarmYoutubeiPoTokens(authState) }
-                        .onFailure { if (it is CancellationException) throw it }
+                    applicationScope.launch(Dispatchers.IO) {
+                        runCatching { youtubeiStreamRepository.preWarm() }
+                            .onFailure { if (it is CancellationException) throw it }
+                    }
+                    applicationScope.launch(Dispatchers.IO) {
+                        runCatching { YTPlayerUtils.preWarmYoutubeiPoTokens(authState) }
+                            .onFailure { if (it is CancellationException) throw it }
+                    }
                 }
         }
 

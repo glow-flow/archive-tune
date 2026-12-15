@@ -378,7 +378,9 @@ object BotGuardTokenGenerator {
                 }
             } ?: throw SocketTimeoutException("Playback token generation timed out after ${timeout}ms")
         } catch (failure: Exception) {
-            resetEngineAfterInterruptedMint()
+            if (failure !is CancellationException || !isEngineReadyForSession(sessionId)) {
+                resetEngineAfterInterruptedMint()
+            }
             if (failure is BrokenWebViewException) permanentlyBroken = true
             throw failure
         }
