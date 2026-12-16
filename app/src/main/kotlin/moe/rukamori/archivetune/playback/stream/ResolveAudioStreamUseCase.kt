@@ -774,6 +774,13 @@ class ResolveAudioStreamUseCase
                         StreamSource.entries.firstOrNull { it.name == entry.stream.source }
                             ?: return@forEach
                     if (source != StreamSource.YOUTUBEI) return@forEach
+                    val runtimeVersion = entry.stream.runtimeVersion
+                    if (runtimeVersion != null &&
+                        runtimeVersion.startsWith(FastStreamLane.NATIVE_RUNTIME_PREFIX) &&
+                        FastStreamLane.fromRuntimeVersion(runtimeVersion) == null
+                    ) {
+                        return@forEach
+                    }
                     val key =
                         CacheKey(
                             mediaId = entry.key.mediaId,

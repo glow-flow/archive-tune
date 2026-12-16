@@ -3609,13 +3609,16 @@ class MusicService :
         val requestProfile = StreamClientUtils.resolveRequestProfile(failedUrl)
         val failedExpiredUrl = YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(failedUrl)
 
+        val nextAttemptNumber = playbackStreamRecoveryTracker.currentAttemptCount(mediaId) + 1
         if (responseException.responseCode == 403) {
             resolveAudioStream.reportRejectedStream(failedUrl, mediaId)
         }
         resolveAudioStream.invalidate(mediaId)
         YTPlayerUtils.invalidateCachedStreamUrls(mediaId)
         if (responseException.responseCode == 403) {
-            resolveAudioStream.invalidateSession()
+            if (nextAttemptNumber >= 2) {
+                resolveAudioStream.invalidateSession()
+            }
             if (!isFullyDownloadedMedia) {
                 cacheBypassMediaIds.add(mediaId)
                 scope.launch(Dispatchers.IO) {
@@ -9516,7 +9519,7 @@ class MusicService :
         private const val TOGETHER_HOST_INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000L
         const val ERROR_CODE_NO_STREAM = 1000001
         private const val PLAYBACK_FORMAT_ID_METADATA_KEY = "archivetune_playback_format_id"
-        const val INITIAL_CHUNK_LENGTH = 128 * 1024L
+        const val INITIAL_CHUNK_LENGTH = 2 * 1024 * 1024L
         const val SUBSEQUENT_CHUNK_LENGTH = 2 * 1024 * 1024L
         const val CHUNK_LENGTH = SUBSEQUENT_CHUNK_LENGTH
         val RETRYABLE_STREAM_RESPONSE_CODES = setOf(403, 404, 410, 416)

@@ -415,11 +415,9 @@ object YTPlayerUtils {
         val contentBinding = resolvedAuthState.poTokenContentBinding()
         if (!contentBinding.isNullOrBlank()) {
             val cachedSession = BotGuardTokenGenerator.getCachedSessionToken(contentBinding)
-            if (cachedSession != null) {
+            val cachedPlayer = BotGuardTokenGenerator.getCachedPlayerToken(videoId, contentBinding)
+            if (cachedSession != null && !cachedPlayer.isNullOrBlank()) {
                 BotGuardTokenGenerator.ensureWarmingInBackground(contentBinding)
-                val cachedPlayer =
-                    BotGuardTokenGenerator.getCachedPlayerToken(videoId, contentBinding)
-                        ?: cachedSession.first
                 return resolvedAuthState.withGeneratedPoTokens(
                     videoId,
                     PoTokenResult(

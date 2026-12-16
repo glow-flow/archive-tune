@@ -191,7 +191,7 @@ class DiskStreamUrlCache
         companion object {
             private const val TAG = "DiskStreamUrlCache"
             private const val CACHE_FILE_NAME = "stream_url_cache_v1.json"
-            private const val CACHE_SCHEMA_VERSION = 1
+            private const val CACHE_SCHEMA_VERSION = 2
             const val MAX_ENTRIES = 256
             const val DISK_EXPIRY_SAFETY_MS = 10L * 60L * 1000L
         }

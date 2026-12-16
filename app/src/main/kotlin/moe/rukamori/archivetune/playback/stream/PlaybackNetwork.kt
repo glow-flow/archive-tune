@@ -53,6 +53,10 @@ private class CachingDns(
         return resolved
     }
 
+    fun clear() {
+        cache.clear()
+    }
+
     override fun equals(other: Any?): Boolean =
         this === other || (other is CachingDns && delegate == other.delegate && ttlNanos == other.ttlNanos)
 
@@ -106,6 +110,9 @@ internal fun playbackNetworkConfiguration(context: Context): YoutubeiNetworkConf
         return cached.configuration
     }
 
+    if (cached != null && cached.networkHandle != networkHandle) {
+        cachedDnsWrapper?.second?.clear()
+    }
     val networkIdentity = "$networkHandle:${network?.let(manager::getLinkProperties)}"
     val cachedDns = cachingDnsFor(baseDns)
     val configuration =

@@ -139,7 +139,9 @@ class StreamPrefetchController
             val job =
                 scope.launch(start = CoroutineStart.LAZY) {
                     try {
-                        resolveAudioStream.preload(request)
+                        viewportSemaphore.withPermit {
+                            resolveAudioStream.preload(request)
+                        }
                     } catch (cancellation: CancellationException) {
                         throw cancellation
                     } catch (throwable: Throwable) {

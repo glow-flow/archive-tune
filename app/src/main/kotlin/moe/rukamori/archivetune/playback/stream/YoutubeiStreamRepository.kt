@@ -219,7 +219,7 @@ class YoutubeiStreamRepository
                         streamUrl = url,
                         contentLength = resolved.contentLength,
                         requestHeaders = resolved.requestHeaders,
-                        optimistic = priority == StreamResolutionPriority.FOREGROUND && request.purpose == StreamPurpose.PLAYBACK,
+                        optimistic = false,
                     )
                 }
             val streamUrl = verifiedStream?.url ?: resolvedUrl

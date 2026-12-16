@@ -262,7 +262,7 @@ object StreamClientUtils {
                 OriginReferer(ORIGIN_YOUTUBE_MUSIC, REFERER_YOUTUBE_MUSIC)
             }
 
-            isYouTubeWebClient(client) -> {
+            isYouTubeWebClient(client) || client.clientName == YouTubeClient.VISIONOS.clientName -> {
                 OriginReferer(ORIGIN_YOUTUBE, REFERER_YOUTUBE)
             }
 
