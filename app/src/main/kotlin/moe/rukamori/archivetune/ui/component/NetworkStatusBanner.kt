@@ -19,9 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.CloudOff
+import moe.rukamori.archivetune.ui.theme.SuperLiteIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -65,7 +63,7 @@ fun NetworkStatusBanner(
             -> {
                 NetworkBannerVisuals(
                     message = "No internet connection",
-                    icon = Icons.Default.CloudOff,
+                    icon = SuperLiteIcons.Filled.CloudOff,
                     containerColor = Color(0xFF7F1D1D),
                     contentColor = Color.White,
                 )
@@ -74,7 +72,7 @@ fun NetworkStatusBanner(
             NetworkBannerUiState.BackOnline -> {
                 NetworkBannerVisuals(
                     message = "Back online",
-                    icon = Icons.Default.CloudDone,
+                    icon = SuperLiteIcons.Filled.CloudDone,
                     containerColor = Color(0xFF1E8E3E),
                     contentColor = Color.White,
                 )

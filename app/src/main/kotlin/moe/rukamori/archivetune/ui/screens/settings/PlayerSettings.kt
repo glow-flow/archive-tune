@@ -15,8 +15,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Usb
+import moe.rukamori.archivetune.ui.theme.SuperLiteIcons
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -477,7 +476,7 @@ fun PlayerSettings(navController: NavController) {
                     SwitchPreference(
                         title = { Text(stringResource(R.string.usb_bit_perfect)) },
                         description = stringResource(R.string.usb_bit_perfect_desc),
-                        icon = { Icon(Icons.Rounded.Usb, null) },
+                        icon = { Icon(SuperLiteIcons.Rounded.Usb, null) },
                         checked = usbBitPerfect,
                         onCheckedChange = onUsbBitPerfectChange,
                     )

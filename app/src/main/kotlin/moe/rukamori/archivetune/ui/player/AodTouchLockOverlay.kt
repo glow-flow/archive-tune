@@ -28,9 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
+import moe.rukamori.archivetune.ui.theme.SuperLiteIcons
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -115,7 +113,7 @@ fun AodSlideToLockButton(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Default.Lock,
+                imageVector = SuperLiteIcons.Filled.Lock,
                 contentDescription = null,
                 tint = Color.Black,
                 modifier = Modifier.size(22.dp),
@@ -244,7 +242,7 @@ fun AodTouchLockOverlay(
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Default.LockOpen,
+                                imageVector = SuperLiteIcons.Filled.LockOpen,
                                 contentDescription = null,
                                 tint = Color.Black,
                                 modifier = Modifier.size(24.dp),
@@ -277,7 +275,7 @@ fun AodTouchLockOverlay(
                             )
                         }
                         Icon(
-                            imageVector = if (holdProgress >= 1f) Icons.Default.LockOpen else Icons.Default.Lock,
+                            imageVector = if (holdProgress >= 1f) SuperLiteIcons.Filled.LockOpen else SuperLiteIcons.Filled.Lock,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(32.dp),

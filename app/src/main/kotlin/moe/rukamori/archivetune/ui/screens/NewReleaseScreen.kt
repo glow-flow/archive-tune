@@ -35,11 +35,7 @@ import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Album
-import androidx.compose.material.icons.outlined.LibraryMusic
-import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.QueueMusic
+import moe.rukamori.archivetune.ui.theme.SuperLiteIcons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -253,22 +249,22 @@ private enum class NewReleaseTab(
 ) {
     All(
         titleRes = R.string.filter_all,
-        icon = Icons.Outlined.LibraryMusic,
+        icon = SuperLiteIcons.Outlined.LibraryMusic,
         contentType = "new_release_all_grid_item",
     ),
     Albums(
         titleRes = R.string.albums,
-        icon = Icons.Outlined.Album,
+        icon = SuperLiteIcons.Outlined.Album,
         contentType = "new_release_album_grid_item",
     ),
     Singles(
         titleRes = R.string.singles,
-        icon = Icons.Outlined.MusicNote,
+        icon = SuperLiteIcons.Outlined.MusicNote,
         contentType = "new_release_single_grid_item",
     ),
     Ep(
         titleRes = R.string.ep,
-        icon = Icons.Outlined.QueueMusic,
+        icon = SuperLiteIcons.Outlined.QueueMusic,
         contentType = "new_release_ep_grid_item",
     ),
 }

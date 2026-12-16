@@ -8,12 +8,7 @@
 package moe.rukamori.archivetune.models
 
 import android.media.AudioDeviceInfo
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bluetooth
-import androidx.compose.material.icons.rounded.Cable
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Speaker
-import androidx.compose.material.icons.rounded.Usb
+import moe.rukamori.archivetune.ui.theme.SuperLiteIcons
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -22,12 +17,12 @@ enum class PlayerOutputDevice(
     val isProduct: Boolean,
     val defaultName: String,
 ) {
-    Bluetooth(Icons.Rounded.Bluetooth, isProduct = true, defaultName = "Bluetooth"),
-    Usb(Icons.Rounded.Usb, isProduct = true, defaultName = "USB"),
-    Headset(Icons.Rounded.Headphones, isProduct = false, defaultName = "Headset"),
-    Hdmi(Icons.Rounded.Cable, isProduct = false, defaultName = "HDMI"),
-    BuiltinSpeaker(Icons.Rounded.Speaker, isProduct = false, defaultName = "Speaker"),
-    Unknown(Icons.Rounded.Speaker, isProduct = false, defaultName = "Speaker"),
+    Bluetooth(SuperLiteIcons.Rounded.Bluetooth, isProduct = true, defaultName = "Bluetooth"),
+    Usb(SuperLiteIcons.Rounded.Usb, isProduct = true, defaultName = "USB"),
+    Headset(SuperLiteIcons.Rounded.Headphones, isProduct = false, defaultName = "Headset"),
+    Hdmi(SuperLiteIcons.Rounded.Cable, isProduct = false, defaultName = "HDMI"),
+    BuiltinSpeaker(SuperLiteIcons.Rounded.Speaker, isProduct = false, defaultName = "Speaker"),
+    Unknown(SuperLiteIcons.Rounded.Speaker, isProduct = false, defaultName = "Speaker"),
     ;
 
     companion object {

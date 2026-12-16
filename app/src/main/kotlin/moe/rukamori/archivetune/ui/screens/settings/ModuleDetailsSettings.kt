@@ -32,9 +32,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import moe.rukamori.archivetune.ui.theme.SuperLiteIcons
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -509,7 +507,7 @@ private fun ModuleField(field: ModuleFieldUi, model: ModuleSettingsUiModel, onAc
                         trailingIcon = if (field.sensitive) { {
                             IconButton(onClick = remember(field.key, onAction) { { onAction(ModuleSettingsAction.Reveal(field.key)) } },
                                 shapes = IconButtonDefaults.shapes()) {
-                                Icon(if (field.revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                Icon(if (field.revealed) SuperLiteIcons.Filled.VisibilityOff else SuperLiteIcons.Filled.Visibility,
                                     stringResource(if (field.revealed) R.string.modules_hide_password else R.string.modules_show_password))
                             }
                         } } else null)

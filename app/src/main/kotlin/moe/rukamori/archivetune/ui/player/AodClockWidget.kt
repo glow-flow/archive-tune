@@ -17,10 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.BatteryFull
-import androidx.compose.material.icons.filled.BatteryStd
+import moe.rukamori.archivetune.ui.theme.SuperLiteIcons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -204,9 +201,9 @@ fun AodClockWidget(
             ) {
                 Icon(
                     imageVector = when {
-                        isCharging -> Icons.Default.BatteryChargingFull
-                        batteryLevel >= 90 -> Icons.Default.BatteryFull
-                        else -> Icons.Default.BatteryStd
+                        isCharging -> SuperLiteIcons.Filled.BatteryChargingFull
+                        batteryLevel >= 90 -> SuperLiteIcons.Filled.BatteryFull
+                        else -> SuperLiteIcons.Filled.BatteryStd
                     },
                     contentDescription = null,
                     tint = if (isCharging) accentColor else Color.White.copy(alpha = 0.65f),
