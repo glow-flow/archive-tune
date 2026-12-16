@@ -50,18 +50,24 @@ internal class GvsPoTokenVerifier(
                 ?.takeIf { it.generation == tokens.minterGeneration }
                 ?.let { accepted -> candidates.firstOrNull { it.binding == accepted.binding } }
                 ?.let { return streamUrl.verifiedWith(it, tokens) }
-            if (contentLength in 1L..UNCHECKED_PREFIX_BYTES) {
-                return streamUrl.verifiedWith(candidates.first(), tokens)
-            }
             for (candidate in candidates) {
                 val stream = streamUrl.verifiedWith(candidate, tokens)
-                when (probeStatus(stream.url, probeRange, requestHeaders)) {
+                when (val status = probeStatus(stream.url, probeRange, requestHeaders)) {
                     in 200..299 -> {
-                        acceptedMinter = AcceptedMinter(tokens.minterGeneration, candidate.binding)
+                        if (probeRange.first >= UNCHECKED_PREFIX_BYTES) {
+                            acceptedMinter = AcceptedMinter(tokens.minterGeneration, candidate.binding)
+                        }
                         return stream
                     }
                     HTTP_FORBIDDEN -> Unit
-                    else -> return stream
+                    null -> return stream
+                    else -> {
+                        throw YoutubeiException(
+                            kind = YoutubeiFailureKind.HTTP,
+                            message = "YouTube rejected stream probe with HTTP $status",
+                            httpStatus = status,
+                        )
+                    }
                 }
             }
             replaceMinter(tokens.minterGeneration)
@@ -84,7 +90,7 @@ internal class GvsPoTokenVerifier(
     }
 
     private fun checkedByteRange(contentLength: Long): LongRange {
-        val firstByte = if (contentLength > UNCHECKED_PREFIX_BYTES) contentLength - 1L else UNCHECKED_PREFIX_BYTES
+        val firstByte = if (contentLength > 0L) contentLength - 1L else 0L
         return firstByte..firstByte
     }
 

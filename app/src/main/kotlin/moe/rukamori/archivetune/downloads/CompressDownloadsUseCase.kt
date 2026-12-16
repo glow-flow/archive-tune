@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.offline.Download
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +28,7 @@ import moe.rukamori.archivetune.db.entities.FormatEntity
 import moe.rukamori.archivetune.db.entities.Song
 import moe.rukamori.archivetune.playback.DownloadUtil
 import moe.rukamori.archivetune.utils.dataStore
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,17 +54,24 @@ class CompressDownloadsUseCase
         val state: StateFlow<DownloadCompressionUiState> = _state.asStateFlow()
 
         private val running = AtomicBoolean(false)
+        private val scanLock = Any()
+        private var scanJob: Job? = null
+        private val attemptedMediaIds = ConcurrentHashMap.newKeySet<String>()
 
         fun refreshScan() {
-            scope.launch {
-                val targets = scanOversizedDownloads()
-                val estimatedSavedBytes = targets.sumOf { it.estimatedSavedBytes }
-                _state.update { current ->
-                    current.copy(
-                        oversizedCount = targets.size,
-                        estimatedSavedBytes = estimatedSavedBytes,
-                    )
-                }
+            synchronized(scanLock) {
+                scanJob?.cancel()
+                scanJob =
+                    scope.launch {
+                        val targets = scanOversizedDownloads()
+                        val estimatedSavedBytes = targets.sumOf { it.estimatedSavedBytes }
+                        _state.update { current ->
+                            current.copy(
+                                oversizedCount = targets.size,
+                                estimatedSavedBytes = estimatedSavedBytes,
+                            )
+                        }
+                    }
             }
         }
 
@@ -88,6 +97,7 @@ class CompressDownloadsUseCase
                         )
                     }
                     targets.forEachIndexed { index, target ->
+                        attemptedMediaIds.add(target.mediaId)
                         downloadUtil.recompressDownload(target.mediaId, target.title)
                         _state.update { current ->
                             current.copy(processedCount = index + 1)
@@ -112,7 +122,8 @@ class CompressDownloadsUseCase
         private suspend fun scanOversizedDownloads(): List<CompressionTarget> {
             val completedDownloads =
                 downloadUtil.downloads.value.values.filter { download ->
-                    download.state == Download.STATE_COMPLETED
+                    download.state == Download.STATE_COMPLETED &&
+                        download.request.id !in attemptedMediaIds
                 }
             if (completedDownloads.isEmpty()) return emptyList()
 

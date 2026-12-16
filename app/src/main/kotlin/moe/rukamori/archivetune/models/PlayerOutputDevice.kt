@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.models
 
 import android.media.AudioDeviceInfo
+import android.os.Build
 import moe.rukamori.archivetune.ui.theme.SuperLiteIcons
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -26,8 +27,14 @@ enum class PlayerOutputDevice(
     ;
 
     companion object {
-        fun from(info: AudioDeviceInfo?): PlayerOutputDevice =
-            when (info?.type) {
+        fun from(info: AudioDeviceInfo?): PlayerOutputDevice {
+            val deviceType = info?.type ?: return Unknown
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                deviceType == AudioDeviceInfo.TYPE_BLE_BROADCAST
+            ) {
+                return Bluetooth
+            }
+            return when (deviceType) {
                 AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
                 AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
                 AudioDeviceInfo.TYPE_BLE_HEADSET,
@@ -42,6 +49,8 @@ enum class PlayerOutputDevice(
 
                 AudioDeviceInfo.TYPE_WIRED_HEADSET,
                 AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_LINE_ANALOG,
+                AudioDeviceInfo.TYPE_AUX_LINE,
                 -> Headset
 
                 AudioDeviceInfo.TYPE_HDMI,
@@ -56,6 +65,7 @@ enum class PlayerOutputDevice(
 
                 else -> Unknown
             }
+        }
     }
 }
 

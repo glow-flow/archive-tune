@@ -12,6 +12,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.exoplayer.offline.Download
 import com.google.common.collect.ImmutableList
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +23,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -37,6 +38,7 @@ import moe.rukamori.archivetune.downloads.DownloadMediaType
 import moe.rukamori.archivetune.downloads.DownloadSectionUiModel
 import moe.rukamori.archivetune.downloads.ManageDownloadsUseCase
 import moe.rukamori.archivetune.models.MediaMetadata
+import moe.rukamori.archivetune.playback.DownloadUtil
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
@@ -168,11 +170,26 @@ class DownloadLibraryViewModel
         savedStateHandle: SavedStateHandle,
         private val manageDownloads: ManageDownloadsUseCase,
         private val compressDownloadsUseCase: CompressDownloadsUseCase,
+        private val downloadUtil: DownloadUtil,
     ) : ViewModel() {
         val compressionState: StateFlow<DownloadCompressionUiState> = compressDownloadsUseCase.state
 
         init {
-            compressDownloadsUseCase.refreshScan()
+            viewModelScope.launch {
+                downloadUtil.downloads
+                    .map { downloads ->
+                        downloads.values
+                            .asSequence()
+                            .filter { it.state == Download.STATE_COMPLETED }
+                            .map { it.request.id }
+                            .toSet()
+                    }.distinctUntilChanged()
+                    .collect {
+                        if (!compressDownloadsUseCase.state.value.isRunning) {
+                            compressDownloadsUseCase.refreshScan()
+                        }
+                    }
+            }
         }
 
         private val controls =
@@ -194,11 +211,6 @@ class DownloadLibraryViewModel
             combine(
                 manageDownloads
                     .observe()
-                    .onEach {
-                        if (!compressDownloadsUseCase.state.value.isRunning) {
-                            compressDownloadsUseCase.refreshScan()
-                        }
-                    }
                     .map<DownloadLibraryUiModel, DownloadLibraryResult> { DownloadLibraryResult.Data(it) }
                     .catch {
                         emit(DownloadLibraryResult.Failure)

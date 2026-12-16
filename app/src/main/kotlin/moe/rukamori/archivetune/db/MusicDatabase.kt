@@ -224,7 +224,13 @@ private class DatabaseCallback : RoomDatabase.Callback() {
             db.query("PRAGMA temp_store = MEMORY").close()
             db.query("PRAGMA mmap_size = 67108864").close()
 
-            cleanupDuplicatePlaylistsOnOpen(db)
+            val hasBrowseIdIndex =
+                db.query(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name='index_playlist_browseId'",
+                ).use { it.moveToFirst() }
+            if (!hasBrowseIdIndex) {
+                cleanupDuplicatePlaylistsOnOpen(db)
+            }
             ensurePlaylistBrowseIdIndex(db)
             ensurePerformanceIndexes(db)
         } catch (e: Exception) {
@@ -402,16 +408,20 @@ private object SchemaTools {
         val expectedTriggers = expectedMaster.filter { it.type == "trigger" && it.sql != null }
 
         db.execSQL("PRAGMA foreign_keys=OFF")
-        dropNonTableObjects(db)
+        db.execSQL("PRAGMA legacy_alter_table = ON")
+        try {
+            dropNonTableObjects(db)
 
-        expectedTables.forEach { table ->
-            ensureTableSchema(db = db, expectedDb = expectedDb, table = table, expectedIndices = expectedIndices)
+            expectedTables.forEach { table ->
+                ensureTableSchema(db = db, expectedDb = expectedDb, table = table, expectedIndices = expectedIndices)
+            }
+
+            expectedViews.forEach { db.execSQL(it.sql!!) }
+            expectedTriggers.forEach { db.execSQL(it.sql!!) }
+        } finally {
+            db.execSQL("PRAGMA legacy_alter_table = OFF")
+            db.execSQL("PRAGMA foreign_keys=ON")
         }
-
-        expectedViews.forEach { db.execSQL(it.sql!!) }
-        expectedTriggers.forEach { db.execSQL(it.sql!!) }
-
-        db.execSQL("PRAGMA foreign_keys=ON")
     }
 
     private fun readIdentityHash(db: SupportSQLiteDatabase): String? =
@@ -456,6 +466,7 @@ private object SchemaTools {
         }
 
         val oldTable = "_old_${table.name}"
+        db.execSQL("DROP TABLE IF EXISTS `$oldTable`")
         db.execSQL("ALTER TABLE `${table.name}` RENAME TO `$oldTable`")
         db.execSQL(table.sql!!)
 
@@ -465,6 +476,10 @@ private object SchemaTools {
             expectedOrdered.joinToString(",") { col ->
                 val old = actualColumns[col.name]
                 when {
+                    old != null && col.notNull && !old.notNull -> {
+                        val fallback = col.defaultValue ?: defaultLiteral(col.type)
+                        "COALESCE(`${col.name}`, $fallback)"
+                    }
                     old != null -> "`${col.name}`"
                     col.defaultValue != null -> col.defaultValue
                     col.notNull -> defaultLiteral(col.type)

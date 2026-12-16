@@ -481,7 +481,7 @@ val PlaylistSortDescendingKey = booleanKey("playlistSortDescending")
 val ArtistSongSortTypeKey = stringKey("artistSongSortType")
 val ArtistSongSortDescendingKey = booleanKey("artistSongSortDescending")
 val MixSortTypeKey = stringKey("mixSortType")
-val MixSortDescendingKey = booleanKey("albumSortDescending")
+val MixSortDescendingKey = booleanKey("mixSortDescending")
 
 val SongFilterKey = stringKey("songFilter")
 val ArtistFilterKey = stringKey("artistFilter")

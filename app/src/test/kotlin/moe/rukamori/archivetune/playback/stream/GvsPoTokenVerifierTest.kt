@@ -91,16 +91,20 @@ class GvsPoTokenVerifierTest {
         }
 
     @Test
-    fun checksTokensBeyondTheUncheckedPrefixWhenContentLengthIsUnknown() =
+    fun checksTokensAtFirstByteWhenContentLengthIsUnknown() =
         runBlocking {
             val minter = FakeMinter(goodGenerations = setOf(2L))
-            val googleVideo = FakeGoogleVideo(acceptedTokens = { minter.acceptedVideoTokens() })
+            val googleVideo =
+                FakeGoogleVideo(
+                    acceptedTokens = { minter.acceptedVideoTokens() },
+                    bypassUncheckedPrefix = false,
+                )
             val verifier = verifier(minter, googleVideo)
 
             val stream = verifier.verify(STREAM_URL, UNKNOWN_CONTENT_LENGTH, minter::mint)
 
             assertEquals("video-2", stream.url.queryParameter("pot"))
-            assertTrue(googleVideo.requests.all { it.first >= UNCHECKED_PREFIX_BYTES })
+            assertTrue(googleVideo.requests.all { it == 0L..0L })
         }
 
     @Test
@@ -168,6 +172,7 @@ class GvsPoTokenVerifierTest {
     private class FakeGoogleVideo(
         private val acceptedTokens: () -> Set<String>,
         var reachable: Boolean = true,
+        private val bypassUncheckedPrefix: Boolean = true,
     ) {
         val requests = mutableListOf<LongRange>()
 
@@ -179,7 +184,7 @@ class GvsPoTokenVerifierTest {
             requests += byteRange
             if (!reachable) return null
             if (byteRange.first < 0L) return 416
-            if (byteRange.last < UNCHECKED_PREFIX_BYTES) return 206
+            if (bypassUncheckedPrefix && byteRange.last < UNCHECKED_PREFIX_BYTES) return 206
             return if (url.queryParameter("pot") in acceptedTokens()) 206 else 403
         }
     }

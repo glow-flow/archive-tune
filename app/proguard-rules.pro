@@ -5,12 +5,17 @@
 # For more details, see
 #   http://developer.android.com/guide/developing/tools/proguard.html
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# WebView @JavascriptInterface keep rules
+-keep class android.webkit.JavascriptInterface { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class moe.rukamori.archivetune.utils.potoken.BotGuardTokenGenerator$BotGuardEngine {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class moe.rukamori.archivetune.ui.screens.LoginScreenKt** {
+    @android.webkit.JavascriptInterface <methods>;
+}
 
 -dontobfuscate
 -keepattributes SourceFile,LineNumberTable
@@ -55,7 +60,7 @@
 ## Rules for NewPipeExtractor
 -keep class org.schabi.newpipe.extractor.** { *; }
 -keep class org.mozilla.javascript.** { *; }
--keep class org.mozilla.classfile.ClassFileWriter
+-keep class org.mozilla.classfile.** { *; }
 -dontwarn org.mozilla.javascript.JavaToJSONConverters
 -dontwarn org.mozilla.javascript.tools.**
 -keep class javax.script.** { *; }
@@ -115,6 +120,23 @@
 # Media3 ships its own consumer ProGuard rules; avoid blanket -keep wildcards so R8 can shrink unused classes
 -dontwarn com.google.common.**
 -dontwarn androidx.media3.**
+# Targeted reflection keep rules for audio offload & ForwardingPlayer delegate swap
+-keep class androidx.media3.common.AudioOffloadPreferences { *; }
+-keep class androidx.media3.common.AudioOffloadPreferences$Builder { *; }
+-keepclassmembers class androidx.media3.common.TrackSelectionParameters$Builder {
+    public *** setAudioOffloadPreferences(...);
+}
+-keepclassmembers class * extends androidx.media3.common.TrackSelectionParameters$Builder {
+    public *** setAudioOffloadPreferences(...);
+}
+-keepclassmembers class androidx.media3.common.ForwardingPlayer {
+    androidx.media3.common.Player player;
+}
+-keepclassmembers class * implements androidx.media3.exoplayer.ExoPlayer {
+    public void experimentalSetOffloadSchedulingEnabled(boolean);
+    public void setOffloadSchedulingEnabled(boolean);
+    public void setOffloadEnabled(boolean);
+}
 
 # internal Ktor HTTP Client
 -keep class io.ktor.** { *; }

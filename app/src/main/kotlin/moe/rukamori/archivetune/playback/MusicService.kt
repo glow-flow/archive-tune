@@ -446,6 +446,7 @@ class MusicService :
     private var muteRecoveryObserver: ContentObserver? = null
     private var lastDeviceMutePlaybackNoticeAtElapsedMs = 0L
     private var hasAudioFocus = false
+    private var hasPendingDelayedAudioFocus = false
     private var autoStartOnBluetoothEnabled = false
     private var bluetoothReceiverRegistered = false
     private var wakeLock: PowerManager.WakeLock? = null
@@ -523,14 +524,26 @@ class MusicService :
 
                 val requestProfile = StreamClientUtils.resolveRequestProfile(request.url)
                 val requestBuilder = request.newBuilder()
-                if (request.header("User-Agent") == null) {
+                val existingUserAgent = request.header("User-Agent")
+                if (existingUserAgent.isNullOrBlank() ||
+                    existingUserAgent.startsWith("AndroidXMedia3/", ignoreCase = true) ||
+                    existingUserAgent.startsWith("okhttp/", ignoreCase = true)
+                ) {
                     requestBuilder.header("User-Agent", requestProfile.userAgent)
                 }
-                if (request.header("Origin") == null && requestProfile.origin != null) {
-                    requestBuilder.header("Origin", requestProfile.origin)
+                if (requestProfile.origin != null) {
+                    if (request.header("Origin") == null) {
+                        requestBuilder.header("Origin", requestProfile.origin)
+                    }
+                } else {
+                    requestBuilder.removeHeader("Origin")
                 }
-                if (request.header("Referer") == null && requestProfile.referer != null) {
-                    requestBuilder.header("Referer", requestProfile.referer)
+                if (requestProfile.referer != null) {
+                    if (request.header("Referer") == null) {
+                        requestBuilder.header("Referer", requestProfile.referer)
+                    }
+                } else {
+                    requestBuilder.removeHeader("Referer")
                 }
                 chain.proceed(
                     requestBuilder.build(),
@@ -621,7 +634,7 @@ class MusicService :
 
     @Volatile
     private var lastLoginRecoveryPrompt: Pair<String, Long>? = null
-    private val playbackStreamRecoveryTracker = PlaybackStreamRecoveryTracker()
+    private val playbackStreamRecoveryTracker = PlaybackStreamRecoveryTracker(maxAttempts = 3)
     private var playbackErrorRecoveryJob: Job? = null
     private var nextHistorySessionToken = 0L
     private var currentHistorySessionToken = 0L
@@ -1599,17 +1612,17 @@ class MusicService :
             dataStore.data.map { it[AudioOffload] ?: false },
             dataStore.data.map { it[CrossfadeEnabledKey] ?: false },
             bitPerfectOutput.dacClaimed,
-        ) { offloadEnabled, crossfadeEnabled, dacClaimed ->
-            offloadEnabled && !crossfadeEnabled && !dacClaimed
+            desiredEqSettings.map { it.enabled }.distinctUntilChanged(),
+        ) { offloadEnabled, crossfadeEnabled, dacClaimed, eqEnabled ->
+            offloadEnabled && !crossfadeEnabled && !dacClaimed && !eqEnabled
         }.distinctUntilChanged()
             .collectLatest(scope) { effectiveOffload ->
                 updateAudioOffload(effectiveOffload)
                 if (effectiveOffload) {
+                    localPlayer.skipSilenceEnabled = false
+                } else {
                     val skipSilenceEnabled = dataStore.get(SkipSilenceKey, false)
-                    if (skipSilenceEnabled) {
-                        dataStore.edit { it[SkipSilenceKey] = false }
-                        localPlayer.skipSilenceEnabled = false
-                    }
+                    localPlayer.skipSilenceEnabled = skipSilenceEnabled && !bitPerfectOutput.dacClaimed.value
                 }
             }
 
@@ -2616,8 +2629,6 @@ class MusicService :
         bitPerfectOutput.refreshDevice()
         updateAudioBecomingNoisyHandling()
         if (bitPerfectOutput.ownsUsbDisconnectHandling) return
-        cancelCrossfade(resetVolume = true)
-        player.setAudioAttributes(playbackAudioAttributes(), false)
         audioRouteRecoveryJob?.cancel()
         audioRouteRecoveryJob =
             scope.launch {
@@ -2628,44 +2639,9 @@ class MusicService :
 
     private suspend fun recoverAudioRouteAfterDeviceChange() {
         if (!::player.isInitialized) return
-
         rebindAudioEffectsAfterRouteChange()
-
-        if (!shouldRebuildPlaybackForAudioRouteChange()) {
-            if (bitPerfectOutput.enabled) reselectAudioSinkOutput()
-            return
-        }
-
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastAudioRouteRecoveryRealtimeMs < AUDIO_ROUTE_RECOVERY_MIN_INTERVAL_MS) return
-        lastAudioRouteRecoveryRealtimeMs = now
-
-        val mediaItemIndex = player.currentMediaItemIndex.takeIf { it != C.INDEX_UNSET } ?: return
-        val playbackPosition = player.currentPosition.coerceAtLeast(0L)
-        val shouldResumePlayback = player.playWhenReady
-
-        Timber.tag("MusicService").i(
-            "Recovering audio route after output change at index=$mediaItemIndex position=$playbackPosition resume=$shouldResumePlayback",
-        )
-
-        if (shouldResumePlayback && !requestAudioFocus()) {
-            wasPlayingBeforeAudioFocusLoss = true
-            player.playWhenReady = false
-            return
-        }
-
-        player.playWhenReady = false
-        player.prepare()
-        player.seekTo(mediaItemIndex, playbackPosition)
-        delay(AUDIO_ROUTE_RECOVERY_RESUME_DELAY_MS)
-
-        if (
-            shouldResumePlayback &&
-            player.currentMediaItem != null &&
-            player.playbackState != Player.STATE_ENDED &&
-            requestAudioFocus()
-        ) {
-            player.playWhenReady = true
+        if (bitPerfectOutput.enabled) {
+            reselectAudioSinkOutput()
         }
     }
 
@@ -3119,6 +3095,7 @@ class MusicService :
         when (focusChange) {
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
+                hasPendingDelayedAudioFocus = false
                 audioFocusVolumeFactor.value = 1f
 
                 if (wasPlayingBeforeAudioFocusLoss) {
@@ -3130,30 +3107,31 @@ class MusicService :
             }
 
             AudioManager.AUDIOFOCUS_LOSS -> {
-                hasAudioFocus = false
                 pauseForAudioFocusLoss(resumeWhenFocusReturns = false)
-
                 abandonAudioFocus()
+                hasAudioFocus = false
+                hasPendingDelayedAudioFocus = false
 
                 lastAudioFocusState = focusChange
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 hasAudioFocus = false
+                hasPendingDelayedAudioFocus = false
                 pauseForAudioFocusLoss(resumeWhenFocusReturns = true)
 
                 lastAudioFocusState = focusChange
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                hasAudioFocus = false
-                pauseForAudioFocusLoss(resumeWhenFocusReturns = true)
+                audioFocusVolumeFactor.value = MIN_AUDIO_FOCUS_VOLUME_FACTOR
 
                 lastAudioFocusState = focusChange
             }
 
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT -> {
                 hasAudioFocus = true
+                hasPendingDelayedAudioFocus = false
                 audioFocusVolumeFactor.value = 1f
 
                 if (wasPlayingBeforeAudioFocusLoss) {
@@ -3166,6 +3144,7 @@ class MusicService :
 
             AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK -> {
                 hasAudioFocus = true
+                hasPendingDelayedAudioFocus = false
                 audioFocusVolumeFactor.value = 1f
 
                 lastAudioFocusState = focusChange
@@ -3184,6 +3163,7 @@ class MusicService :
         audioFocusRequest?.let { request ->
             val result = audioManager.requestAudioFocus(request)
             hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            hasPendingDelayedAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
             if (hasAudioFocus) {
                 restoreAudioFocusVolume()
             }
@@ -3193,10 +3173,11 @@ class MusicService :
     }
 
     private fun abandonAudioFocus() {
-        if (hasAudioFocus) {
+        if (hasAudioFocus || hasPendingDelayedAudioFocus) {
             audioFocusRequest?.let { request ->
                 audioManager.abandonAudioFocusRequest(request)
                 hasAudioFocus = false
+                hasPendingDelayedAudioFocus = false
             }
         }
     }
@@ -3526,6 +3507,26 @@ class MusicService :
         this is ArrayIndexOutOfBoundsException &&
             stackTrace.any { it.className.startsWith("androidx.media3.extractor") }
 
+    fun retryCurrentPlayback() {
+        if (!::player.isInitialized) return
+        val mediaId = player.currentMediaItem?.mediaId
+        playbackErrorRecoveryJob?.cancel()
+        playbackErrorRecoveryJob = null
+        playbackStreamRecoveryTracker.reset(mediaId)
+        if (mediaId != null) {
+            cacheBypassMediaIds.remove(mediaId)
+            resolveAudioStream.invalidate(mediaId)
+            YTPlayerUtils.invalidateCachedStreamUrls(mediaId)
+        }
+        resolveAudioStream.invalidateSession()
+        _unrecoveredPlaybackFailure.value = null
+        val snapshot = capturePlaybackRecoverySnapshot()
+        if (!preparePlaybackFromSnapshot(snapshot)) {
+            player.prepare()
+        }
+        player.play()
+    }
+
     private fun retryPlaybackAfterStreamFailure(
         mediaId: String,
         isFullyDownloadedMedia: Boolean,
@@ -3541,16 +3542,21 @@ class MusicService :
 
         resolveAudioStream.invalidate(mediaId)
         YTPlayerUtils.invalidateCachedStreamUrls(mediaId)
+        if (responseException.responseCode == 403) {
+            resolveAudioStream.invalidateSession()
+            if (!isFullyDownloadedMedia) {
+                cacheBypassMediaIds.add(mediaId)
+                scope.launch(Dispatchers.IO) {
+                    runCatching { playerCache.removeResource(mediaId) }
+                }
+            }
+        }
         if (!failedExpiredUrl && requestProfile.clientKey.isNotEmpty()) {
             YTPlayerUtils.markStreamClientFailed(mediaId, requestProfile.clientKey, responseException.responseCode)
         }
 
         if (!playbackStreamRecoveryTracker.registerRetryAttempt(mediaId)) {
             return false
-        }
-
-        if (responseException.responseCode == 403) {
-            resolveAudioStream.invalidateSession()
         }
 
         Timber.tag("MusicService").i(
@@ -7333,8 +7339,8 @@ class MusicService :
         } else if (currentHistoryMediaId == null && currentMediaId != null) {
             beginHistorySession(currentMediaId)
         }
-        if (player.playerError == null &&
-            events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY)
+        if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) ||
+            (player.playerError == null && events.contains(Player.EVENT_POSITION_DISCONTINUITY))
         ) {
             playbackErrorRecoveryJob?.cancel()
             playbackErrorRecoveryJob = null
@@ -7347,6 +7353,7 @@ class MusicService :
             (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) && player.playbackState == Player.STATE_READY) ||
             (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && player.isPlaying)
         ) {
+            consecutivePlaybackErr = 0
             if (player.isPlaying || (player.playbackState == Player.STATE_READY && !player.playWhenReady)) {
                 playbackStreamRecoveryTracker.onPlaybackRecovered(currentMediaId)
                 modulePlaybackRecoveryPolicy.onPlaybackRecovered(currentMediaId)
@@ -7849,7 +7856,7 @@ class MusicService :
         }
         if (player.currentMediaItem?.mediaId != currentMediaId || player.playerError !== error) return
 
-        if (!isLocalMedia && isCacheCorruptionError(error, hasAnyCachedData)) {
+        if (!isLocalMedia && !isFullyDownloadedMedia && isCacheCorruptionError(error, hasAnyCachedData)) {
             if (!isNetworkCurrentlyConnected()) {
                 waitOnNetworkError()
                 surfaceUnrecoveredPlaybackError(error)
@@ -7870,7 +7877,10 @@ class MusicService :
                         Timber.tag("MusicService").w(failure, "Failed to remove damaged streaming cache for %s", currentMediaId)
                     }
                 }
-                if (player.currentMediaItem?.mediaId != currentMediaId || player.playerError !== error) return
+                if (player.currentMediaItem?.mediaId != currentMediaId || player.playerError !== error) {
+                    cacheBypassMediaIds.remove(currentMediaId)
+                    return
+                }
                 val retrySnapshot =
                     capturePlaybackRecoverySnapshot() ?: run {
                         surfaceUnrecoveredPlaybackError(error)
@@ -8029,7 +8039,17 @@ class MusicService :
             SchemeRoutingDataSource { dataSpec ->
                 val mediaId = dataSpec.key
                 when {
-                    dataSpec.uri.shouldBypassPlayerCache() || (mediaId != null && mediaId in cacheBypassMediaIds) -> directFactory
+                    dataSpec.uri.shouldBypassPlayerCache() -> directFactory
+                    mediaId != null && downloadCache.isFullyCached(mediaId) -> {
+                        database.getFormatByIdBlocking(mediaId)?.let { format ->
+                            format.toCastMimeType()?.let { castMimeTypeCache.put(mediaId, it) }
+                            audioNormalizationFactorCache[mediaId] =
+                                calculateAudioNormalizationFactor(format, normalizeAudio = true)
+                        }
+                        scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
+                        downloadedFactory
+                    }
+                    mediaId != null && mediaId in cacheBypassMediaIds -> directFactory
                     else -> {
                         if (mediaId != null) {
                             database.getFormatByIdBlocking(mediaId)?.let { format ->
@@ -8039,11 +8059,7 @@ class MusicService :
                             }
                             scope.launch(Dispatchers.IO) { recoverSong(mediaId) }
                         }
-                        if (mediaId != null && downloadCache.isFullyCached(mediaId)) {
-                            downloadedFactory
-                        } else {
-                            streamingFactory
-                        }
+                        streamingFactory
                     }
                 }
             }
@@ -8051,7 +8067,10 @@ class MusicService :
     }
 
     private fun Cache.isFullyCached(mediaId: String): Boolean {
-        val contentLength = ContentMetadata.getContentLength(getContentMetadata(mediaId))
+        val metadata = getContentMetadata(mediaId)
+        val contentLength =
+            ContentMetadata.getContentLength(metadata).takeIf { it > 0L }
+                ?: metadata.get("archivetune_download_content_length", -1L)
         return contentLength > 0L && isCached(mediaId, 0L, contentLength)
     }
 
@@ -8239,11 +8258,15 @@ class MusicService :
             ?.let { remotePlaybackTrackingUrlCache[mediaId] = it }
         val format = nonNullPlayback.format
         format.mimeType.toCastMimeType()?.let { castMimeTypeCache.put(mediaId, it) }
-        val loudnessDb = nonNullPlayback.audioConfig?.loudnessDb ?: storedFormat?.loudnessDb
+        val newLoudness = nonNullPlayback.audioConfig?.loudnessDb
+        val newPerceptual = nonNullPlayback.audioConfig?.perceptualLoudnessDb
+        val loudnessDb = newLoudness ?: storedFormat?.loudnessDb
         val perceptualLoudnessDb =
-            nonNullPlayback.audioConfig?.perceptualLoudnessDb ?: storedFormat?.perceptualLoudnessDb
+            newPerceptual ?: if (newLoudness == null) storedFormat?.perceptualLoudnessDb else null
         val resolvedContentLength =
-            format.contentLength?.takeIf { it > 0L } ?: 0L
+            format.contentLength?.takeIf { it > 0L }
+                ?: storedFormat?.contentLength?.takeIf { it > 0L }
+                ?: 0L
         val resolvedCodecs =
             format.mimeType
                 .substringAfter("codecs=", "")
@@ -8364,9 +8387,20 @@ class MusicService :
                             ): Long {
                                 var cause: Throwable? = loadErrorInfo.exception
                                 while (cause != null) {
-                                    if (cause is HttpDataSource.InvalidResponseCodeException) {
-                                        when (cause.responseCode) {
-                                            403, 404, 410, 416 -> return C.TIME_UNSET
+                                    when (cause) {
+                                        is HttpDataSource.InvalidResponseCodeException -> {
+                                            when (cause.responseCode) {
+                                                403, 404, 410, 416 -> return C.TIME_UNSET
+                                            }
+                                        }
+                                        is YTPlayerUtils.InvalidPlaybackLoginContextException,
+                                        is YTPlayerUtils.LoginRequiredForPlaybackException,
+                                        is YTPlayerUtils.BotDetectionPlaybackException,
+                                        is YTPlayerUtils.BadStreamPlayerResponseException,
+                                        is Cache.CacheException,
+                                        -> return C.TIME_UNSET
+                                        is SocketTimeoutException -> {
+                                            if (loadErrorInfo.errorCount >= 2) return C.TIME_UNSET
                                         }
                                     }
                                     cause = cause.cause
@@ -8470,7 +8504,7 @@ class MusicService :
     }
 
     private fun updateAudioOffload(enabled: Boolean) {
-        val effectiveEnabled = enabled && !crossfadeEnabled
+        val effectiveEnabled = enabled && !crossfadeEnabled && !desiredEqSettings.value.enabled
         runCatching {
             val builder = localPlayer.trackSelectionParameters.buildUpon()
             val audioOffloadPrefsClass = Class.forName("androidx.media3.common.AudioOffloadPreferences")
@@ -8499,7 +8533,7 @@ class MusicService :
         val wl = wakeLock ?: return
         val shouldHold = wakelockEnabled && player.isPlaying
         if (shouldHold && !wl.isHeld) {
-            wl.acquire()
+            wl.acquire(10 * 60 * 1000L)
         } else if (!shouldHold && wl.isHeld) {
             wl.release()
         }

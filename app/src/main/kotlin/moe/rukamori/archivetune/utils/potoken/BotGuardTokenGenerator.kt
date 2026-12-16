@@ -80,7 +80,7 @@ object BotGuardTokenGenerator {
     private const val GENERATE_IT_URL = "https://www.youtube.com/api/jnn/v1/GenerateIT"
     private const val REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
     private const val WV_USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.3"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36"
     private const val JS_BRIDGE = "BotGuardBridge"
 
     /** Timeout for first call (cold start: WebView boot + BotGuard bootstrap). */
@@ -597,15 +597,16 @@ object BotGuardTokenGenerator {
                         }
                     }
                     val u8Arg = stringToJsUint8Array(identifier)
+                    val quotedIdentifier = JSONObject.quote(identifier)
                     webView.evaluateJavascript(
                         """
                         try {
                             obtainPoToken($u8Arg).then(function(u8) {
-                                $JS_BRIDGE.onMintOk("$identifier", u8.join(","));
+                                $JS_BRIDGE.onMintOk($quotedIdentifier, u8.join(","));
                             }).catch(function(e) {
-                                $JS_BRIDGE.onMintErr("$identifier", e + "\n" + (e.stack || ''));
+                                $JS_BRIDGE.onMintErr($quotedIdentifier, e + "\n" + (e.stack || ''));
                             });
-                        } catch(e) { $JS_BRIDGE.onMintErr("$identifier", e + "\n" + e.stack); }
+                        } catch(e) { $JS_BRIDGE.onMintErr($quotedIdentifier, e + "\n" + e.stack); }
                         """.trimIndent(),
                         null,
                     )
@@ -676,7 +677,15 @@ object BotGuardTokenGenerator {
             onSuccess: suspend (String) -> Unit,
         ) {
             scope.launch(exceptionHandler) {
-                onSuccess(botGuardHttp.fetch(url, jsonBody))
+                val authState = YouTube.currentPlaybackAuthState()
+                onSuccess(
+                    botGuardHttp.fetch(
+                        url = url,
+                        jsonBody = jsonBody,
+                        cookie = authState.cookie,
+                        visitorData = authState.visitorData,
+                    ),
+                )
             }
         }
 
@@ -693,6 +702,7 @@ object BotGuardTokenGenerator {
             continuations.forEach { continuation ->
                 continuation.resumeWithException(PoTokenException("BotGuard engine closed"))
             }
+            webView.removeJavascriptInterface(JS_BRIDGE)
             webView.clearHistory()
             webView.clearCache(true)
             webView.loadUrl("about:blank")
@@ -716,7 +726,7 @@ object BotGuardTokenGenerator {
                                         override fun onConsoleMessage(m: ConsoleMessage): Boolean {
                                             if (!engine.closed.get() && m.message().contains("Uncaught")) {
                                                 val err = "\"${m.message()}\", ${m.sourceId()} (${m.lineNumber()})"
-                                                engine.signalError(BrokenWebViewException(err))
+                                                engine.signalError(PoTokenException(err))
                                             }
                                             return super.onConsoleMessage(m)
                                         }

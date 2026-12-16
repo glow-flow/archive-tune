@@ -57,9 +57,11 @@ class AudioOutputResolver(
 
     @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     private fun resolveActiveDeviceApi33(): AudioDeviceInfo? =
-        audioManager
-            .getAudioDevicesForAttributes(mediaQueryAttributes)
-            .firstOrNull { it.isSink }
+        runCatching {
+            audioManager
+                .getAudioDevicesForAttributes(mediaQueryAttributes)
+                .firstOrNull { it.isSink }
+        }.getOrNull()
 
     private fun resolveActiveDeviceHeuristic(): AudioDeviceInfo? {
         val sinks =
@@ -69,19 +71,21 @@ class AudioOutputResolver(
 
         return sinks.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP }
             ?: sinks.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
-                    it.type == AudioDeviceInfo.TYPE_HEARING_AID
-            }
-            ?: sinks.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
                     it.type == AudioDeviceInfo.TYPE_USB_DEVICE ||
                     it.type == AudioDeviceInfo.TYPE_USB_ACCESSORY
             }
             ?: sinks.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_LINE_ANALOG ||
+                    it.type == AudioDeviceInfo.TYPE_AUX_LINE
+            }
+            ?: sinks.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                    it.type == AudioDeviceInfo.TYPE_HEARING_AID
             }
             ?: sinks.firstOrNull {
                 it.type == AudioDeviceInfo.TYPE_HDMI ||

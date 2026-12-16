@@ -2363,6 +2363,9 @@ interface DatabaseDao {
     @Query("SELECT * FROM format WHERE id IN (:ids)")
     suspend fun getFormatsByIds(ids: List<String>): List<FormatEntity>
 
+    @Query("DELETE FROM format WHERE id = :id")
+    fun deleteFormatById(id: String)
+
     @Upsert
     fun upsert(artist: ArtistEntity)
 

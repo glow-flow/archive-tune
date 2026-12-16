@@ -43,9 +43,12 @@ object YTPlayerUtils {
     private const val FAILED_CLIENT_BACKOFF_MS = 10 * 60 * 1000L
     private const val DEFAULT_STREAM_EXPIRE_SECONDS = 300
     private const val MAX_PLAYBACK_DATA_CACHE_ENTRIES = 128
+    private const val MAX_STREAM_URL_CACHE_ENTRIES = 256
+    private const val MAX_FAILED_STREAM_CLIENTS_ENTRIES = 256
     private const val PLAYBACK_DATA_RESOLUTION_MUTEX_COUNT = 32
     const val STREAM_URL_EXPIRY_SAFETY_MS = 60_000L
     private val RETRYABLE_STREAM_RESPONSE_CODES = setOf(403, 404, 410, 416)
+    private val PLAYABLE_ANDROID_AUDIO_ITAGS = setOf(139, 140, 141, 249, 250, 251, 599, 600)
 
     private fun extractExpireTimestampMsFromUrl(url: String): Long? {
         val expireTimestamp =
@@ -132,11 +135,12 @@ object YTPlayerUtils {
     private val STREAM_FALLBACK_CLIENTS: Array<YouTubeClient> =
         arrayOf(
             VISIONOS,
-            ANDROID_VR_1_65_10,
+            TVHTML5,
+            MWEB,
             WEB_REMIX,
             WEB,
-            MWEB,
             WEB_CREATOR,
+            ANDROID_VR_1_65_10,
         )
 
     private data class CachedStreamUrl(
@@ -540,8 +544,19 @@ object YTPlayerUtils {
         if (httpStatusCode != null && httpStatusCode !in RETRYABLE_STREAM_RESPONSE_CODES) return
         val normalizedClientKey = normalizeStreamClientKey(clientKey)
         if (normalizedClientKey.isEmpty()) return
+        val now = System.currentTimeMillis()
         failedStreamClientsUntil[buildFailedClientKey(videoId, normalizedClientKey, authFingerprint)] =
-            System.currentTimeMillis() + FAILED_CLIENT_BACKOFF_MS
+            now + FAILED_CLIENT_BACKOFF_MS
+        pruneFailedStreamClients(now)
+    }
+
+    private fun pruneFailedStreamClients(nowMs: Long) {
+        if (failedStreamClientsUntil.size <= MAX_FAILED_STREAM_CLIENTS_ENTRIES) return
+        failedStreamClientsUntil.entries.removeIf { (_, until) -> until <= nowMs }
+        while (failedStreamClientsUntil.size > MAX_FAILED_STREAM_CLIENTS_ENTRIES) {
+            val oldest = failedStreamClientsUntil.entries.minByOrNull { it.value } ?: break
+            failedStreamClientsUntil.remove(oldest.key, oldest.value)
+        }
     }
 
     fun markPreferredClientFailed(
@@ -969,6 +984,7 @@ object YTPlayerUtils {
                         playlistId = playlistId,
                         client = fallbackClient,
                         signatureTimestamp = signatureTimestamp,
+                        poToken = authState.resolvePlayerPoToken(fallbackClient, videoId = videoId),
                         setLogin = useCookieAuthentication,
                         authState = authState,
                     )
@@ -1071,6 +1087,7 @@ object YTPlayerUtils {
                             playlistId = playlistId,
                             client = client,
                             signatureTimestamp = signatureTimestamp,
+                            poToken = authState.resolvePlayerPoToken(client, videoId = videoId),
                             setLogin = requestUsesCookieAuthentication,
                             authState = authState,
                         ).also { result ->
@@ -1127,6 +1144,7 @@ object YTPlayerUtils {
                                     playlistId = playlistId,
                                     client = client,
                                     signatureTimestamp = signatureTimestamp,
+                                    poToken = authState.resolvePlayerPoToken(client, videoId = videoId),
                                     setLogin = requestUsesCookieAuthentication,
                                     authState = authState,
                                 ).getPlaybackPlayerResponseOrNull(videoId, authState)
@@ -1344,11 +1362,13 @@ object YTPlayerUtils {
                 "No resolved stream client for validated playback URL"
             }
 
+        val nowMs = System.currentTimeMillis()
         streamUrlCache[buildStreamCacheKey(videoId, format.itag, resolvedStreamClient, authState.streamCacheFingerprint)] =
             CachedStreamUrl(
                 url = streamUrl,
-                expiresAtMs = System.currentTimeMillis() + (streamExpiresInSeconds * 1000L),
+                expiresAtMs = nowMs + (streamExpiresInSeconds * 1000L),
             )
+        pruneStreamUrlCache(nowMs)
 
         return PlaybackData(
             metadataPlayerResponse.playerConfig?.audioConfig,
@@ -1359,6 +1379,17 @@ object YTPlayerUtils {
             streamExpiresInSeconds,
             authState.streamCacheFingerprint,
         )
+    }
+
+    private fun pruneStreamUrlCache(nowMs: Long) {
+        if (streamUrlCache.size <= MAX_STREAM_URL_CACHE_ENTRIES) return
+        streamUrlCache.entries.removeIf { (_, cached) ->
+            cached.expiresAtMs <= nowMs + STREAM_URL_EXPIRY_SAFETY_MS
+        }
+        while (streamUrlCache.size > MAX_STREAM_URL_CACHE_ENTRIES) {
+            val oldest = streamUrlCache.entries.minByOrNull { it.value.expiresAtMs } ?: break
+            streamUrlCache.remove(oldest.key, oldest.value)
+        }
     }
 
     /**
@@ -1421,16 +1452,22 @@ object YTPlayerUtils {
     ): List<PlayerResponse.StreamingData.Format> {
         Timber.tag(logTag).i("Finding format with audioQuality: $audioQuality, network metered: $networkMetered")
 
-        val audioFormats =
+        val allAudioFormats =
             playerResponse.streamingData
                 ?.adaptiveFormats
                 ?.asSequence()
                 ?.filter { it.isAudio && it.bitrate > 0 }
                 ?.filter { it.url != null || it.signatureCipher != null || it.cipher != null }
+                ?.filter { it.url?.contains("sabr=1") != true }
                 ?.toList()
                 .orEmpty()
 
-        if (audioFormats.isEmpty()) return emptyList()
+        if (allAudioFormats.isEmpty()) return emptyList()
+
+        val audioFormats =
+            allAudioFormats
+                .filter { it.itag in PLAYABLE_ANDROID_AUDIO_ITAGS }
+                .ifEmpty { allAudioFormats }
 
         val effectiveQuality =
             when (audioQuality) {

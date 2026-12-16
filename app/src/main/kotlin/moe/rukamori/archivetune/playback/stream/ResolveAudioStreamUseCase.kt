@@ -31,6 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import moe.rukamori.archivetune.constants.DataSyncIdKey
+import moe.rukamori.archivetune.constants.VisitorDataKey
 import moe.rukamori.archivetune.innertube.PlaybackAuthState
 import moe.rukamori.archivetune.innertube.YouTube
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiException
@@ -197,6 +198,7 @@ class ResolveAudioStreamUseCase
                                 )
                             val resolutionContext = coroutineContext
                             resolutionContext.ensureActive()
+                            val currentNetwork = playbackNetworkConfiguration(context)
                             synchronized(inFlightLock) {
                                 resolutionContext.ensureActive()
                                 if (
@@ -207,7 +209,7 @@ class ResolveAudioStreamUseCase
                                         "Audio stream resolution no longer has active consumers",
                                     )
                                 }
-                                if (key.network != playbackNetworkConfiguration(context)) {
+                                if (key.network != currentNetwork) {
                                     throw ConnectException("Playback network changed during stream resolution")
                                 }
                                 storeResolvedStream(key, resolved)
@@ -361,13 +363,23 @@ class ResolveAudioStreamUseCase
             cache.entries.removeIf { it.value.url == url }
         }
 
-        fun reportRejectedStream(url: String) {
+        fun reportRejectedStream(
+            url: String,
+            mediaId: String? = null,
+        ) {
             val rejectedUrl = url.canonicalStreamUrl()
             val rejectedEntry =
-                cache.entries.firstOrNull { it.value.url.canonicalStreamUrl() == rejectedUrl } ?: return
+                cache.entries.firstOrNull { it.value.url.canonicalStreamUrl() == rejectedUrl }
+                    ?: mediaId?.let { id ->
+                        cache.entries.firstOrNull { it.key.mediaId == id }
+                    }
+                    ?: return
             val rejected = rejectedEntry.value
             synchronized(inFlightLock) {
-                cache.entries.removeIf { it.value.url.canonicalStreamUrl() == rejectedUrl }
+                cache.entries.removeIf { entry ->
+                    entry.value.url.canonicalStreamUrl() == rejectedUrl ||
+                        (mediaId != null && entry.key.mediaId == mediaId)
+                }
             }
             if (rejected.source != StreamSource.YOUTUBEI) return
             if (YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(url)) return
@@ -431,6 +443,23 @@ class ResolveAudioStreamUseCase
                             YTPlayerUtils.resetAnonymousFallbackSession()
                             BotGuardTokenGenerator.invalidateAll()
                             youtubeiRepository.invalidateSessions()
+                            val currentAuth = YouTube.currentPlaybackAuthState()
+                            if (!currentAuth.hasLoginCookie) {
+                                val freshVisitor =
+                                    YouTube
+                                        .visitorData()
+                                        .getOrNull()
+                                        ?.trim()
+                                        ?.takeIf(String::isNotBlank)
+                                if (freshVisitor != null) {
+                                    YouTube.updateAuthState { auth ->
+                                        if (auth.hasLoginCookie) auth else auth.copy(visitorData = freshVisitor)
+                                    }
+                                    context.dataStore.edit { preferences ->
+                                        preferences[VisitorDataKey] = freshVisitor
+                                    }
+                                }
+                            }
                         } catch (failure: Throwable) {
                             sessionResetRequired.set(true)
                             throw failure
@@ -442,11 +471,13 @@ class ResolveAudioStreamUseCase
                 } catch (failure: Exception) {
                     if (failure is CancellationException) throw failure
                     val rejectedLogin = failure is YTPlayerUtils.InvalidPlaybackLoginContextException ||
+                        failure is YTPlayerUtils.BotDetectionPlaybackException ||
                         failure is YoutubeiException && failure.kind == YoutubeiFailureKind.HTTP &&
                         failure.httpStatus in setOf(401, 403)
                     val accountWithoutDirectStream =
-                        failure is YTPlayerUtils.BadStreamPlayerResponseException &&
-                            (failure.cause as? YoutubeiException)?.kind == YoutubeiFailureKind.NO_FORMAT
+                        (failure is YTPlayerUtils.BadStreamPlayerResponseException &&
+                            (failure.cause as? YoutubeiException)?.kind == YoutubeiFailureKind.NO_FORMAT) ||
+                            (failure is YoutubeiException && failure.kind == YoutubeiFailureKind.NO_FORMAT)
                     if (!request.authState.hasLoginCookie || !rejectedLogin && !accountWithoutDirectStream) throw failure
                     try {
                         resolveWithAuth(request.copy(authState = PlaybackAuthState.EMPTY), priority)

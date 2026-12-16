@@ -22,6 +22,7 @@ import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiFailureKind
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiResolutionPriority
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiResolver
 import moe.rukamori.archivetune.morideobfuscator.youtubei.YoutubeiStreamRequest
+import moe.rukamori.archivetune.utils.StreamClientUtils
 import moe.rukamori.archivetune.utils.YTPlayerUtils
 import moe.rukamori.archivetune.utils.potoken.BotGuardTokenGenerator
 import okhttp3.Call
@@ -60,6 +61,15 @@ class YoutubeiStreamRepository
                 context,
                 OkHttpClient
                     .Builder()
+                    .addInterceptor { chain ->
+                        val original = chain.request()
+                        val requestProfile = StreamClientUtils.resolveRequestProfile(original.url)
+                        val normalized =
+                            StreamClientUtils
+                                .applyRequestProfile(original.newBuilder(), requestProfile)
+                                .build()
+                        chain.proceed(normalized)
+                    }
                     .addInterceptor(NetworkGatekeeper)
                     .connectTimeout(STREAM_PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                     .readTimeout(STREAM_PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -188,6 +198,18 @@ class YoutubeiStreamRepository
                 }
 
             val resolvedUrl = resolved.url.toHttpUrlOrNull()
+            if (resolvedUrl?.queryParameter("sabr") == "1") {
+                throw YoutubeiException(
+                    kind = YoutubeiFailureKind.NO_FORMAT,
+                    message = "Rejected SABR-only stream URL for ${request.mediaId}",
+                )
+            }
+            if (resolvedUrl?.queryParameter("n")?.startsWith("enhanced_except_") == true) {
+                throw YoutubeiException(
+                    kind = YoutubeiFailureKind.DECIPHER,
+                    message = "Rejected undeciphered n-parameter stream URL for ${request.mediaId}",
+                )
+            }
             val verifiedStream =
                 resolvedUrl?.let { url ->
                     verifyGvsPoToken(

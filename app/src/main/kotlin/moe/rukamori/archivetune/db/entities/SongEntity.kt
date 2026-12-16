@@ -46,7 +46,7 @@ data class SongEntity(
     val likedOrder: Int? = null,
     val totalPlayTime: Long = 0, // in milliseconds
     val inLibrary: LocalDateTime? = null,
-    val dateDownload: LocalDateTime? = LocalDateTime.now(),
+    val dateDownload: LocalDateTime? = null,
     @ColumnInfo(name = "isMusicVideo", defaultValue = "0")
     val isMusicVideo: Boolean = false,
     @ColumnInfo(name = "isPodcast", defaultValue = "0")

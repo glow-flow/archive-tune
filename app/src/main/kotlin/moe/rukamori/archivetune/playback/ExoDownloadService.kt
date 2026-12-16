@@ -107,7 +107,7 @@ class ExoDownloadService :
     class TerminalStateNotificationHelper(
         private val context: Context,
         private val notificationHelper: DownloadNotificationHelper,
-        private var nextNotificationId: Int,
+        @Suppress("UNUSED_PARAMETER") nextNotificationId: Int = FAILED_NOTIFICATION_ID,
     ) : DownloadManager.Listener {
         override fun onDownloadChanged(
             downloadManager: DownloadManager,
@@ -122,7 +122,7 @@ class ExoDownloadService :
                         null,
                         Util.fromUtf8Bytes(download.request.data),
                     )
-                NotificationUtil.setNotification(context, nextNotificationId++, notification)
+                NotificationUtil.setNotification(context, FAILED_NOTIFICATION_ID, notification)
             }
         }
     }
@@ -130,6 +130,7 @@ class ExoDownloadService :
     companion object {
         const val CHANNEL_ID = "download"
         const val NOTIFICATION_ID = 1
+        const val FAILED_NOTIFICATION_ID = NOTIFICATION_ID + 1000
         const val JOB_ID = 1
         const val REMOVE_ALL_PENDING_DOWNLOADS = "REMOVE_ALL_PENDING_DOWNLOADS"
     }

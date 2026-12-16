@@ -36,10 +36,12 @@ internal fun playbackNetworkConfiguration(context: Context): YoutubeiNetworkConf
 }
 
 internal class PlaybackHttpClient(
-    private val context: Context,
+    context: Context,
     private val baseClient: OkHttpClient,
     private val connectionPool: () -> ConnectionPool = { ConnectionPool() },
 ) : Call.Factory {
+    private val appContext = context.applicationContext
+
     private data class ClientKey(
         val configuration: YoutubeiNetworkConfiguration,
         val requestedIpv6: Boolean?,
@@ -51,7 +53,7 @@ internal class PlaybackHttpClient(
 
     @Synchronized
     override fun newCall(request: Request): Call {
-        val current = playbackNetworkConfiguration(context)
+        val current = playbackNetworkConfiguration(appContext)
         val requestedIpv6 = request.url.queryParameter("ip")
             ?.takeIf { it.isNotBlank() && request.url.host.isGoogleVideoHost() && current.proxy == null }
             ?.contains(':')

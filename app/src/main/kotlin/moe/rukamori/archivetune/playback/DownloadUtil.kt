@@ -30,6 +30,8 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import androidx.media3.exoplayer.offline.DownloadProgress
+import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.offline.DownloaderFactory
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
@@ -43,11 +45,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.constants.AudioQuality
 import moe.rukamori.archivetune.constants.AudioQualityKey
@@ -103,6 +108,8 @@ class DownloadUtil
         private val downloadPreloadLock = Any()
         private val playbackCacheReuseIds = ConcurrentHashMap.newKeySet<String>()
         private val persistedMetadata = ConcurrentHashMap<String, DownloadMetadataSignature>()
+        private val lyricsFetchSemaphore = Semaphore(2)
+        private val inFlightLyricsFetchIds = ConcurrentHashMap.newKeySet<String>()
 
         private var downloadPreloadTargetId: String? = null
         private var downloadPreloadJob: Job? = null
@@ -136,32 +143,69 @@ class DownloadUtil
 
                     val requestProfile = StreamClientUtils.resolveRequestProfile(request.url)
                     val requestBuilder = request.newBuilder()
-                    if (request.header("User-Agent") == null) {
+                    val existingUserAgent = request.header("User-Agent")
+                    if (
+                        existingUserAgent.isNullOrBlank() ||
+                        existingUserAgent.startsWith("AndroidXMedia3/") ||
+                        existingUserAgent.startsWith("okhttp/")
+                    ) {
                         requestBuilder.header("User-Agent", requestProfile.userAgent)
                     }
-                    if (request.header("Origin") == null && requestProfile.origin != null) {
+                    if (requestProfile.origin == null) {
+                        requestBuilder.removeHeader("Origin")
+                    } else if (request.header("Origin") == null) {
                         requestBuilder.header("Origin", requestProfile.origin)
                     }
-                    if (request.header("Referer") == null && requestProfile.referer != null) {
+                    if (requestProfile.referer == null) {
+                        requestBuilder.removeHeader("Referer")
+                    } else if (request.header("Referer") == null) {
                         requestBuilder.header("Referer", requestProfile.referer)
                     }
                     chain.proceed(requestBuilder.build())
+                }.addNetworkInterceptor { chain ->
+                    val request = chain.request()
+                    val response = chain.proceed(request)
+                    if (response.code == 403 &&
+                        (request.url.host == "googlevideo.com" || request.url.host.endsWith(".googlevideo.com"))
+                    ) {
+                        Timber.tag(TAG).w(
+                            "Download HTTP 403 tokenPresent=%s nPresent=%s nError=%s userAgentPresent=%s " +
+                                "rangePresent=%s redirected=%s routeProxy=%s",
+                            !request.url.queryParameter("pot").isNullOrBlank(),
+                            !request.url.queryParameter("n").isNullOrBlank(),
+                            request.url.queryParameter("n")?.startsWith("enhanced_except_") == true,
+                            !request.header("User-Agent").isNullOrBlank(),
+                            request.header("Range") != null,
+                            request.url.host != chain.call().request().url.host,
+                            chain.connection()?.route()?.proxy?.type()?.name ?: "UNKNOWN",
+                        )
+                        resolveAudioStream.reportRejectedStream(chain.call().request().url.toString())
+                    }
+                    response
                 }.build()
         }
 
         val downloads = MutableStateFlow<Map<String, Download>>(emptyMap())
 
+        private val okHttpDataSourceFactory =
+            OkHttpDataSource.Factory(
+                PlaybackHttpClient(context, mediaOkHttpClient) {
+                    ConnectionPool(
+                        MAX_IDLE_DOWNLOAD_CONNECTIONS,
+                        DOWNLOAD_CONNECTION_KEEP_ALIVE_MINUTES,
+                        TimeUnit.MINUTES,
+                    )
+                },
+            )
+
         private val resolvedNetworkDataSourceFactory =
             ResolvingDataSource.Factory(
-                OkHttpDataSource.Factory(
-                    PlaybackHttpClient(context, mediaOkHttpClient) {
-                        ConnectionPool(
-                            MAX_IDLE_DOWNLOAD_CONNECTIONS,
-                            DOWNLOAD_CONNECTION_KEEP_ALIVE_MINUTES,
-                            TimeUnit.MINUTES,
-                        )
-                    },
-                ),
+                DataSource.Factory {
+                    ChunkedDataSource(
+                        upstream = okHttpDataSourceFactory.createDataSource(),
+                        chunkLength = DOWNLOAD_CHUNK_LENGTH,
+                    )
+                },
                 ::resolveDownloadDataSpec,
             )
 
@@ -248,29 +292,37 @@ class DownloadUtil
                                 scheduleDownloadedArtwork(download.request.id)
                                 playbackCacheReuseIds.remove(download.request.id)
                                 val completedMediaId = download.request.id
-                                downloadScope.launch {
-                                    runCatching {
-                                        if (database.lyrics(completedMediaId).firstOrNull() == null) {
-                                            val metadata = database.song(completedMediaId).firstOrNull()?.toMediaMetadata()
-                                            if (metadata != null) {
-                                                val fetched = withTimeoutOrNull(4_000L) { lyricsHelper.getLyrics(metadata) }
-                                                if (fetched != null && fetched.isFound && fetched.lyrics.isNotBlank()) {
-                                                    database.query {
-                                                        upsert(
-                                                            LyricsEntity(
-                                                                id = completedMediaId,
-                                                                lyrics = fetched.lyrics,
-                                                                provider = fetched.providerName,
-                                                                providerUrl = fetched.providerUrl,
-                                                                providerAuthor = fetched.author,
-                                                                providerAuthorUrl = fetched.authorUrl,
-                                                            ),
-                                                        )
+                                if (inFlightLyricsFetchIds.add(completedMediaId)) {
+                                    downloadScope.launch {
+                                        try {
+                                            lyricsFetchSemaphore.withPermit {
+                                                runCatching {
+                                                    if (database.lyrics(completedMediaId).firstOrNull() == null) {
+                                                        val metadata = database.song(completedMediaId).firstOrNull()?.toMediaMetadata()
+                                                        if (metadata != null) {
+                                                            val fetched = withTimeoutOrNull(8_000L) { lyricsHelper.getLyrics(metadata) }
+                                                            if (fetched != null && fetched.isFound && fetched.lyrics.isNotBlank()) {
+                                                                database.query {
+                                                                    upsert(
+                                                                        LyricsEntity(
+                                                                            id = completedMediaId,
+                                                                            lyrics = fetched.lyrics,
+                                                                            provider = fetched.providerName,
+                                                                            providerUrl = fetched.providerUrl,
+                                                                            providerAuthor = fetched.author,
+                                                                            providerAuthorUrl = fetched.authorUrl,
+                                                                        ),
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
                                                     }
-                                                }
+                                                }.onFailure { if (it is CancellationException) throw it }
                                             }
+                                        } finally {
+                                            inFlightLyricsFetchIds.remove(completedMediaId)
                                         }
-                                    }.onFailure { if (it is CancellationException) throw it }
+                                    }
                                 }
                             } else if (download.state == Download.STATE_FAILED) {
                                 playbackCacheReuseIds.remove(download.request.id)
@@ -432,6 +484,7 @@ class DownloadUtil
             }
             if (resolved.contentLength > 0L) {
                 mutations.set(DOWNLOAD_CONTENT_LENGTH_METADATA_KEY, resolved.contentLength)
+                ContentMetadataMutations.setContentLength(mutations, resolved.contentLength)
             }
             downloadCache.applyContentMetadataMutations(mediaId, mutations)
             persistPlaybackMetadata(mediaId, resolved)
@@ -458,27 +511,36 @@ class DownloadUtil
 
         fun getDownload(songId: String): Flow<Download?> = downloads.map { it[songId] }
 
-        fun recompressDownload(mediaId: String, title: String) {
-            downloadScope.launch {
-                runCatching {
-                    downloadManager.removeDownload(mediaId)
-                    resetDownloadContent(mediaId)
-                    playerCache.removeResource(mediaId)
-                    resolveAudioStream.invalidate(mediaId)
-                    val request =
-                        androidx.media3.exoplayer.offline.DownloadRequest
-                            .Builder(mediaId, mediaId.toUri())
-                            .setCustomCacheKey(mediaId)
-                            .setData(title.toByteArray())
-                            .build()
-                    androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(
-                        context,
-                        ExoDownloadService::class.java,
-                        request,
-                        false,
-                    )
-                }.onFailure { if (it is CancellationException) throw it }
-            }
+        suspend fun recompressDownload(mediaId: String, title: String) {
+            runCatching {
+                DownloadService.sendRemoveDownload(
+                    context,
+                    ExoDownloadService::class.java,
+                    mediaId,
+                    false,
+                )
+                withTimeoutOrNull(8_000L) {
+                    downloads.first { mediaId !in it }
+                }
+                resetDownloadContent(mediaId)
+                database.query {
+                    deleteFormatById(mediaId)
+                }
+                playerCache.removeResource(mediaId)
+                resolveAudioStream.invalidate(mediaId)
+                val request =
+                    DownloadRequest
+                        .Builder(mediaId, mediaId.toUri())
+                        .setCustomCacheKey(mediaId)
+                        .setData(title.toByteArray())
+                        .build()
+                DownloadService.sendAddDownload(
+                    context,
+                    ExoDownloadService::class.java,
+                    request,
+                    false,
+                )
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
         private fun resolveDownloadAudioQuality(lowDataModeActive: Boolean): AudioQuality =
@@ -879,7 +941,8 @@ class DownloadUtil
             private const val DOWNLOAD_FORMAT_ID_METADATA_KEY = "archivetune_download_format_id"
             private const val DOWNLOAD_CONTENT_LENGTH_METADATA_KEY = "archivetune_download_content_length"
             private const val MAX_PARALLEL_DOWNLOADS = 3
-            private const val DOWNLOAD_MIN_RETRY_COUNT = 10
+            private const val DOWNLOAD_MIN_RETRY_COUNT = 3
+            private const val DOWNLOAD_CHUNK_LENGTH = 2L * 1024L * 1024L
             private const val MAX_IDLE_DOWNLOAD_CONNECTIONS = 12
             private const val MAX_DOWNLOAD_HTTP_REQUESTS = MAX_PARALLEL_DOWNLOADS
             private const val DOWNLOAD_READ_TIMEOUT_SECONDS = 30L

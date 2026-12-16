@@ -587,6 +587,7 @@ class MainActivity : ComponentActivity() {
             safeUnbindMusicService()
             stopService(Intent(this, MusicService::class.java))
         }
+        safeUnbindMusicService()
         playerConnection?.dispose()
         playerConnection = null
     }

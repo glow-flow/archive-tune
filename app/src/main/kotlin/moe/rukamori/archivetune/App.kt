@@ -185,6 +185,14 @@ class App :
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (::youtubeiStreamRepository.isInitialized) {
+            runCatching { youtubeiStreamRepository.trimMemory(level) }
+        }
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            applicationScope.launch {
+                runCatching { BotGuardTokenGenerator.onAppBackgrounded() }
+            }
+        }
         if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         ) {
@@ -291,15 +299,39 @@ class App :
         }
 
         applicationScope.launch(Dispatchers.IO) {
+            var previousAuthState: PlaybackAuthState? = null
             dataStore.data
                 .map { it.toPlaybackAuthState() }
                 .distinctUntilChanged()
                 .collectLatest { authState ->
+                    val prev = previousAuthState
+                    previousAuthState = authState
                     YouTube.authState = authState
-                    resolveAudioStream.clear()
-                    YTPlayerUtils.clearPlaybackAuthCaches()
-                    BotGuardTokenGenerator.invalidateAll()
-                    youtubeiStreamRepository.invalidateSessions()
+                    val isStartupEnrichmentOnly =
+                        prev != null &&
+                            prev.cookie == authState.cookie &&
+                            prev.dataSyncId == authState.dataSyncId &&
+                            (
+                                (prev.visitorData.isNullOrBlank() && !authState.visitorData.isNullOrBlank()) ||
+                                    (prev.accountIndex == null && authState.accountIndex != null)
+                            ) &&
+                            (prev.visitorData.isNullOrBlank() || prev.visitorData == authState.visitorData) &&
+                            (prev.accountIndex == null || prev.accountIndex == authState.accountIndex) &&
+                            prev.poToken == authState.poToken &&
+                            prev.poTokenGvs == authState.poTokenGvs &&
+                            prev.poTokenGvsSession == authState.poTokenGvsSession &&
+                            prev.poTokenGvsVideoId == authState.poTokenGvsVideoId &&
+                            prev.poTokenPlayer == authState.poTokenPlayer &&
+                            prev.poTokenPlayerVideoId == authState.poTokenPlayerVideoId &&
+                            prev.poTokenSubs == authState.poTokenSubs &&
+                            prev.poTokenSubsVideoId == authState.poTokenSubsVideoId &&
+                            prev.webClientPoTokenEnabled == authState.webClientPoTokenEnabled
+                    if (!isStartupEnrichmentOnly) {
+                        resolveAudioStream.clear()
+                        YTPlayerUtils.clearPlaybackAuthCaches()
+                        BotGuardTokenGenerator.invalidateAll()
+                        youtubeiStreamRepository.invalidateSessions()
+                    }
                     applicationScope.launch(Dispatchers.IO) {
                         runCatching { youtubeiStreamRepository.preWarm() }
                             .onFailure { if (it is CancellationException) throw it }

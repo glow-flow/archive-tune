@@ -25,12 +25,14 @@ internal class BotGuardHttp(
     suspend fun fetch(
         url: String,
         jsonBody: String? = null,
+        cookie: String? = null,
+        visitorData: String? = null,
     ): String {
         var target =
             url.toHttpUrlOrNull()?.takeIf(::isTrusted)
                 ?: throw PoTokenException("Unsupported BotGuard origin ${url.toHttpUrlOrNull()?.host ?: url}")
         repeat(MAX_REDIRECTS + 1) {
-            when (val outcome = exchange(target, jsonBody)) {
+            when (val outcome = exchange(target, jsonBody, cookie, visitorData)) {
                 is Outcome.Body -> return outcome.text
                 is Outcome.Redirect -> {
                     val location = outcome.location
@@ -47,9 +49,11 @@ internal class BotGuardHttp(
     private suspend fun exchange(
         url: HttpUrl,
         jsonBody: String?,
+        cookie: String?,
+        visitorData: String?,
     ): Outcome =
         suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request(url, jsonBody))
+            val call = client.newCall(request(url, jsonBody, cookie, visitorData))
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(
                 object : Callback {
@@ -83,6 +87,8 @@ internal class BotGuardHttp(
     private fun request(
         url: HttpUrl,
         jsonBody: String?,
+        cookie: String? = null,
+        visitorData: String? = null,
     ): Request =
         Request
             .Builder()
@@ -92,12 +98,24 @@ internal class BotGuardHttp(
             .header("Accept-Language", "en-US,en;q=0.7")
             .apply {
                 if (url.host == YOUTUBE_DOMAIN || url.host.endsWith(".$YOUTUBE_DOMAIN")) {
-                    header("Cookie", CONSENT_COOKIE)
+                    val trimmedCookie = cookie?.trim()?.takeIf { it.isNotEmpty() }
+                    val effectiveCookie =
+                        when {
+                            trimmedCookie == null -> CONSENT_COOKIE
+                            trimmedCookie.contains("SOCS=") -> trimmedCookie
+                            else -> "$trimmedCookie; $CONSENT_COOKIE"
+                        }
+                    header("Cookie", effectiveCookie)
+                    visitorData?.trim()?.takeIf { it.isNotEmpty() }?.let { visitor ->
+                        header("X-Goog-Visitor-Id", visitor)
+                    }
                 }
                 if (jsonBody != null) {
                     header("Content-Type", "application/json+protobuf")
                     header("x-goog-api-key", API_KEY)
                     header("x-user-agent", "grpc-web-javascript/0.1")
+                    header("Origin", YOUTUBE_ORIGIN)
+                    header("Referer", "$YOUTUBE_ORIGIN/")
                     post(jsonBody.toRequestBody())
                 }
             }.build()
@@ -118,6 +136,7 @@ internal class BotGuardHttp(
         const val MAX_REDIRECTS = 5
         private const val API_KEY = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
         private const val YOUTUBE_DOMAIN = "youtube.com"
+        private const val YOUTUBE_ORIGIN = "https://www.youtube.com"
         private const val CONSENT_COOKIE = "SOCS=CAE="
         private val TRUSTED_HOSTS = setOf("www.youtube.com", "www.google.com", "www.gstatic.com")
     }
