@@ -341,7 +341,7 @@ class App :
                         runCatching { youtubeiStreamRepository.preWarm() }
                             .onFailure { if (it is CancellationException) throw it }
                     }
-                    val contentBinding = authState.poTokenContentBinding()
+                    val contentBinding = YTPlayerUtils.resolvePoTokenContentBinding(authState)
                     if (!contentBinding.isNullOrBlank()) {
                         val hasValidDiskToken = BotGuardTokenGenerator.getCachedSessionToken(contentBinding) != null
                         val delayMs = if (hasValidDiskToken) 5_000L else 600L

@@ -490,6 +490,9 @@ object YTPlayerUtils {
             visitorData == other.visitorData &&
             dataSyncId == other.dataSyncId
 
+    fun resolvePoTokenContentBinding(authState: PlaybackAuthState): String? =
+        authState.poTokenContentBinding()
+
     private fun PlaybackAuthState.poTokenContentBinding(): String? {
         if (!hasLoginCookie) return visitorData?.trim()?.takeIf(String::isNotBlank)
         val normalizedDataSyncId = dataSyncId?.trim()?.takeIf(String::isNotBlank) ?: return null
