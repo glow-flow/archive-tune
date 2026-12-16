@@ -8,6 +8,7 @@
 package moe.rukamori.archivetune.utils.potoken
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.os.SystemClock
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
@@ -19,10 +20,14 @@ import androidx.collection.ArrayMap
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -92,21 +97,44 @@ object BotGuardTokenGenerator {
     /** Maximum number of cached player tokens. */
     private const val PLAYER_TOKEN_CACHE_SIZE = 200
 
+    private const val PREFS_NAME = "botguard_po_token_cache_v1"
+    private const val PREF_SESSION_ID = "session_id"
+    private const val PREF_SESSION_TOKEN = "session_token"
+    private const val PREF_EXPIRY_MS = "expiry_ms"
+    private const val MIN_PERSISTED_TTL_MS = 60_000L
+
     private lateinit var botGuardHttp: BotGuardHttp
 
     // ── state ────────────────────────────────────────────────────────
     private var appContext: Context? = null
+    private var tokenPrefs: SharedPreferences? = null
     @Volatile
     private var permanentlyBroken = false
 
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+    private val warmLock = Any()
+    private val playerCacheLock = Any()
+
     private var engine: BotGuardEngine? = null
     private var engineSessionId: String? = null
     private var engineNetwork: YoutubeiNetworkConfiguration? = null
     private var engineCookie: String? = null
+    @Volatile
+    private var cachedSessionId: String? = null
+    @Volatile
     private var cachedSessionToken: String? = null
+    @Volatile
+    private var persistedExpiryMs: Long = 0L
+    @Volatile
     private var engineReady = false
+    @Volatile
     private var engineGeneration = 0L
+
+    private var warmDeferred: Deferred<Pair<BotGuardEngine, String>>? = null
+    private var warmingSessionId: String? = null
+    private var warmingNetwork: YoutubeiNetworkConfiguration? = null
+    private var warmingCookie: String? = null
 
     /**
      * LRU cache for per-video player tokens.
@@ -122,10 +150,29 @@ object BotGuardTokenGenerator {
 
     /** Call once from `Application.onCreate()`. */
     fun initialize(context: Context) {
-        appContext = context.applicationContext
+        val appCtx = context.applicationContext
+        appContext = appCtx
+        val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        tokenPrefs = prefs
+        val savedSessionId = prefs.getString(PREF_SESSION_ID, null)
+        val savedSessionToken = prefs.getString(PREF_SESSION_TOKEN, null)
+        val savedExpiryMs = prefs.getLong(PREF_EXPIRY_MS, 0L)
+        val now = System.currentTimeMillis()
+        if (!savedSessionId.isNullOrBlank() &&
+            !savedSessionToken.isNullOrBlank() &&
+            savedExpiryMs > now + MIN_PERSISTED_TTL_MS
+        ) {
+            cachedSessionId = savedSessionId
+            cachedSessionToken = savedSessionToken
+            persistedExpiryMs = savedExpiryMs
+            Timber.tag(TAG).d(
+                "Restored persisted BotGuard session token (ttl=%ds)",
+                (savedExpiryMs - now) / 1000L,
+            )
+        }
         botGuardHttp = BotGuardHttp(
             PlaybackHttpClient(
-                context.applicationContext,
+                appCtx,
                 OkHttpClient
                     .Builder()
                     .callTimeout(20, TimeUnit.SECONDS)
@@ -136,6 +183,47 @@ object BotGuardTokenGenerator {
             WV_USER_AGENT,
         )
         Timber.tag(TAG).d("Initialized")
+    }
+
+    /**
+     * Fast synchronous lookup for a valid cached/persisted session token.
+     * Returns `Pair(sessionToken, expiryMs)` if valid for [sessionId], or `null`.
+     */
+    fun getCachedSessionToken(sessionId: String): Pair<String, Long>? {
+        if (sessionId.isBlank()) return null
+        val savedSessionId = cachedSessionId
+        val token = cachedSessionToken
+        val expiryMs = persistedExpiryMs
+        if (savedSessionId != sessionId || token.isNullOrBlank()) return null
+        if (expiryMs <= System.currentTimeMillis() + MIN_PERSISTED_TTL_MS) return null
+        return Pair(token, expiryMs)
+    }
+
+    /**
+     * Fast synchronous lookup for a cached per-video player token bound to [sessionId].
+     */
+    fun getCachedPlayerToken(
+        videoId: String,
+        sessionId: String,
+    ): String? {
+        if (videoId.isBlank() || sessionId.isBlank()) return null
+        if (getCachedSessionToken(sessionId) == null) return null
+        return synchronized(playerCacheLock) {
+            playerTokenCache[videoId]
+        }
+    }
+
+    fun currentGeneration(): Long = engineGeneration
+
+    /**
+     * Non-destructive background warm-up on [engineScope].
+     * Never blocks the caller and is never torn down if a playback caller times out or cancels.
+     */
+    fun ensureWarmingInBackground(sessionId: String) {
+        val ctx = appContext ?: return
+        if (permanentlyBroken || sessionId.isBlank()) return
+        if (isEngineReadyForSession(sessionId)) return
+        getOrStartWarmDeferred(ctx, sessionId)
     }
 
     /**
@@ -259,47 +347,174 @@ object BotGuardTokenGenerator {
     /**
      * Release the WebView to free memory (~50 MB).
      * Call from `onTrimMemory(TRIM_MEMORY_UI_HIDDEN)` or similar.
-     * The engine is recreated on the next [mintToken] call.
+     * Preserves [cachedSessionToken], [cachedSessionId], [persistedExpiryMs],
+     * and [playerTokenCache] so returning to the app stays instant.
+     * The WebView engine is recreated on the next [mintToken] or warm-up call.
      */
     suspend fun onAppBackgrounded() {
+        cancelWarmDeferred()
         mutex.withLock {
             if (engine != null) {
-                Timber.tag(TAG).d("Releasing engine (app backgrounded)")
-                destroyEngineLocked()
+                Timber.tag(TAG).d("Releasing WebView engine (app backgrounded); preserving cached tokens")
+                destroyWebViewOnlyLocked()
             }
         }
     }
 
     /**
-     * Invalidate all cached tokens.
+     * Invalidate all cached tokens and persisted disk session.
      * Call when the user logs out or auth state changes.
      */
     suspend fun invalidateAll() {
+        cancelWarmDeferred()
         mutex.withLock {
-            playerTokenCache.clear()
-            destroyEngineLocked()
+            clearCachedTokensAndPrefsLocked()
+            destroyWebViewOnlyLocked()
         }
     }
 
     suspend fun discardMinter(generation: Long) {
         mutex.withLock {
-            if (engine == null || engineGeneration != generation) return@withLock
+            if (engine != null && engineGeneration != generation) return@withLock
+            if (engine == null && (cachedSessionToken == null || engineGeneration != generation)) return@withLock
             Timber.tag(TAG).w("Discarding token generator %d after YouTube rejected its playback tokens", generation)
-            playerTokenCache.clear()
-            destroyEngineLocked()
+            cancelWarmDeferred()
+            clearCachedTokensAndPrefsLocked()
+            destroyWebViewOnlyLocked()
         }
     }
 
     // ── internal ─────────────────────────────────────────────────────
 
+    private fun cancelWarmDeferred() {
+        synchronized(warmLock) {
+            warmDeferred?.cancel()
+            warmDeferred = null
+            warmingSessionId = null
+            warmingNetwork = null
+            warmingCookie = null
+        }
+    }
+
+    private fun persistSessionToken(
+        sessionId: String,
+        sessionToken: String,
+        expiryMs: Long,
+    ) {
+        cachedSessionId = sessionId
+        cachedSessionToken = sessionToken
+        persistedExpiryMs = expiryMs
+        tokenPrefs
+            ?.edit()
+            ?.putString(PREF_SESSION_ID, sessionId)
+            ?.putString(PREF_SESSION_TOKEN, sessionToken)
+            ?.putLong(PREF_EXPIRY_MS, expiryMs)
+            ?.apply()
+    }
+
+    private fun clearCachedTokensAndPrefsLocked() {
+        synchronized(playerCacheLock) {
+            playerTokenCache.clear()
+        }
+        cachedSessionId = null
+        cachedSessionToken = null
+        persistedExpiryMs = 0L
+        tokenPrefs
+            ?.edit()
+            ?.remove(PREF_SESSION_ID)
+            ?.remove(PREF_SESSION_TOKEN)
+            ?.remove(PREF_EXPIRY_MS)
+            ?.apply()
+    }
+
+    private fun getOrStartWarmDeferred(
+        ctx: Context,
+        sessionId: String,
+    ): Deferred<Pair<BotGuardEngine, String>> {
+        val network = playbackNetworkConfiguration(ctx)
+        val cookie = YouTube.currentPlaybackAuthState().cookie
+        synchronized(warmLock) {
+            val existing = warmDeferred
+            if (existing != null &&
+                existing.isActive &&
+                warmingSessionId == sessionId &&
+                warmingNetwork == network &&
+                warmingCookie == cookie
+            ) {
+                return existing
+            }
+            existing?.cancel()
+            warmingSessionId = sessionId
+            warmingNetwork = network
+            warmingCookie = cookie
+            val deferred =
+                engineScope.async {
+                    try {
+                        val previousEngine = engine
+                        if (previousEngine != null) {
+                            withContext(Dispatchers.Main) {
+                                previousEngine.close()
+                            }
+                        }
+                        engine = null
+                        engineSessionId = null
+                        engineReady = false
+                        if (cachedSessionId != null && cachedSessionId != sessionId) {
+                            synchronized(playerCacheLock) {
+                                playerTokenCache.clear()
+                            }
+                        }
+
+                        val newEngine = BotGuardEngine.create(ctx)
+                        val newSessionToken =
+                            try {
+                                newEngine.mint(sessionId)
+                            } catch (error: Throwable) {
+                                withContext(NonCancellable + Dispatchers.Main) {
+                                    newEngine.close()
+                                }
+                                throw error
+                            }
+                        val expiryMs = newEngine.expiryEpochMillis
+                        engine = newEngine
+                        engineSessionId = sessionId
+                        engineNetwork = network
+                        engineCookie = cookie
+                        engineReady = true
+                        engineGeneration += 1
+                        persistSessionToken(
+                            sessionId = sessionId,
+                            sessionToken = newSessionToken,
+                            expiryMs = expiryMs,
+                        )
+                        Pair(newEngine, newSessionToken)
+                    } catch (error: Throwable) {
+                        if (error is BrokenWebViewException) {
+                            permanentlyBroken = true
+                        }
+                        throw error
+                    } finally {
+                        synchronized(warmLock) {
+                            if (warmDeferred?.isCompleted == true || warmDeferred?.isCancelled == true) {
+                                warmDeferred = null
+                                warmingSessionId = null
+                                warmingNetwork = null
+                                warmingCookie = null
+                            }
+                        }
+                    }
+                }
+            warmDeferred = deferred
+            return deferred
+        }
+    }
+
     private suspend fun ensureEngineReady(
         ctx: Context,
         sessionId: String,
     ) {
-        getOrCreateEngine(
-            ctx = ctx,
-            sessionId = sessionId,
-        )
+        if (isEngineReadyForSession(sessionId)) return
+        getOrStartWarmDeferred(ctx, sessionId).await()
     }
 
     private suspend fun mintTokenInternalLocked(
@@ -346,7 +561,7 @@ object BotGuardTokenGenerator {
     ): PoTokenResult {
         if (permanentlyBroken) throw BrokenWebViewException("Token generation requires a usable system WebView")
         if (isEngineReadyForSession(sessionId)) {
-            val cachedPlayer = playerTokenCache[videoId]
+            val cachedPlayer = synchronized(playerCacheLock) { playerTokenCache[videoId] }
             val sessionToken = cachedSessionToken
             if (cachedPlayer != null && sessionToken != null) {
                 Timber.tag(TAG).d("Cache hit for $videoId")
@@ -374,21 +589,28 @@ object BotGuardTokenGenerator {
                     videoId = videoId,
                     sessionId = sessionId,
                 ).also { result ->
-                    playerTokenCache[videoId] = result.playerToken
+                    synchronized(playerCacheLock) {
+                        playerTokenCache[videoId] = result.playerToken
+                    }
                 }
             } ?: throw SocketTimeoutException("Playback token generation timed out after ${timeout}ms")
         } catch (failure: Exception) {
-            if (failure !is CancellationException || !isEngineReadyForSession(sessionId)) {
+            if (failure is BrokenWebViewException) permanentlyBroken = true
+            val isCallerTimeoutOrCancel =
+                failure is CancellationException ||
+                    failure is TimeoutCancellationException ||
+                    failure is SocketTimeoutException
+            if (!isCallerTimeoutOrCancel) {
                 resetEngineAfterInterruptedMint()
             }
-            if (failure is BrokenWebViewException) permanentlyBroken = true
             throw failure
         }
     }
 
     private suspend fun resetEngineAfterInterruptedMint() {
         withContext(NonCancellable) {
-            destroyEngineLocked()
+            cancelWarmDeferred()
+            destroyWebViewOnlyLocked()
         }
     }
 
@@ -407,42 +629,13 @@ object BotGuardTokenGenerator {
         ctx: Context,
         sessionId: String,
     ): Pair<BotGuardEngine, String> {
-        val needsNew = !isEngineReadyForSession(sessionId)
-        if (needsNew) {
-            withContext(Dispatchers.Main) {
-                engine?.close()
-            }
-            engine = null
-            engineSessionId = null
-            cachedSessionToken = null
-            engineReady = false
-            playerTokenCache.clear()
-
-            val network = playbackNetworkConfiguration(ctx)
-            val cookie = YouTube.currentPlaybackAuthState().cookie
-            val newEngine = BotGuardEngine.create(ctx)
-            val newSessionToken =
-                try {
-                    newEngine.mint(sessionId)
-                } catch (error: Throwable) {
-                    withContext(NonCancellable + Dispatchers.Main) {
-                        newEngine.close()
-                    }
-                    throw error
-                }
-            engine = newEngine
-            engineSessionId = sessionId
-            engineNetwork = network
-            engineCookie = cookie
-            cachedSessionToken = newSessionToken
-            engineReady = true
-            engineGeneration += 1
+        if (isEngineReadyForSession(sessionId)) {
+            return Pair(
+                requireNotNull(engine),
+                requireNotNull(cachedSessionToken),
+            )
         }
-
-        return Pair(
-            requireNotNull(engine),
-            requireNotNull(cachedSessionToken),
-        )
+        return getOrStartWarmDeferred(ctx, sessionId).await()
     }
 
     private fun isEngineReadyForSession(sessionId: String): Boolean =
@@ -453,7 +646,7 @@ object BotGuardTokenGenerator {
             cachedSessionToken != null &&
             engine?.isExpired == false
 
-    private suspend fun destroyEngineLocked() {
+    private suspend fun destroyWebViewOnlyLocked() {
         withContext(Dispatchers.Main) {
             engine?.close()
         }
@@ -461,7 +654,6 @@ object BotGuardTokenGenerator {
         engineSessionId = null
         engineNetwork = null
         engineCookie = null
-        cachedSessionToken = null
         engineReady = false
     }
 
@@ -482,6 +674,7 @@ object BotGuardTokenGenerator {
         private lateinit var expiry: Instant
 
         val isExpired: Boolean get() = closed.get() || !Instant.now().isBefore(expiry)
+        val expiryEpochMillis: Long get() = if (::expiry.isInitialized) expiry.toEpochMilli() else 0L
 
         fun startBootstrap() {
             scope.launch(exceptionHandler) {

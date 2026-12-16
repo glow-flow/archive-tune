@@ -137,6 +137,48 @@ class GvsPoTokenVerifierTest {
             assertEquals(listOf(1L, 2L, 3L), minter.replacedGenerations)
         }
 
+    @Test
+    fun optimisticModeReturnsVideoTokenImmediatelyWithoutProbing() =
+        runBlocking {
+            val minter = FakeMinter(goodGenerations = setOf(1L))
+            val googleVideo = FakeGoogleVideo(acceptedTokens = { emptySet() })
+            val verifier = verifier(minter, googleVideo)
+
+            val stream = verifier.verify(STREAM_URL, SONG_CONTENT_LENGTH, minter::mint, optimistic = true)
+
+            assertEquals("video-1", stream.url.queryParameter("pot"))
+            assertEquals(GvsPoTokenBinding.VIDEO, stream.binding)
+            assertEquals(1L, stream.minterGeneration)
+            assertEquals(0, googleVideo.requests.size)
+            assertEquals(emptyList<Long>(), minter.replacedGenerations)
+        }
+
+    @Test
+    fun optimisticModeFallsBackToSessionBindingAndReplacesMinterOnlyAfterAllBindingsRejected() =
+        runBlocking {
+            val minter = FakeMinter(goodGenerations = setOf(2L))
+            val googleVideo = FakeGoogleVideo(acceptedTokens = { emptySet() })
+            val verifier = verifier(minter, googleVideo)
+
+            val first = verifier.verify(STREAM_URL, SONG_CONTENT_LENGTH, minter::mint, optimistic = true)
+            assertEquals(GvsPoTokenBinding.VIDEO, first.binding)
+            assertEquals("video-1", first.url.queryParameter("pot"))
+
+            verifier.reportRejected(first.minterGeneration, first.binding)
+            val second = verifier.verify(STREAM_URL, SONG_CONTENT_LENGTH, minter::mint, optimistic = true)
+            assertEquals(GvsPoTokenBinding.SESSION, second.binding)
+            assertEquals("session-1", second.url.queryParameter("pot"))
+            assertEquals(emptyList<Long>(), minter.replacedGenerations)
+
+            verifier.reportRejected(second.minterGeneration, second.binding)
+            val third = verifier.verify(STREAM_URL, SONG_CONTENT_LENGTH, minter::mint, optimistic = true)
+            assertEquals(GvsPoTokenBinding.VIDEO, third.binding)
+            assertEquals("video-2", third.url.queryParameter("pot"))
+            assertEquals(2L, third.minterGeneration)
+            assertEquals(listOf(1L), minter.replacedGenerations)
+            assertEquals(0, googleVideo.requests.size)
+        }
+
     private fun verifier(
         minter: FakeMinter,
         googleVideo: FakeGoogleVideo,

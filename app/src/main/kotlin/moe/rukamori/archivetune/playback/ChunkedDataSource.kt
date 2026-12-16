@@ -17,6 +17,7 @@ import java.io.EOFException
 internal class ChunkedDataSource(
     private val upstream: DataSource,
     private val chunkLength: Long,
+    private val initialChunkLength: Long = chunkLength,
 ) : DataSource {
     private var request: DataSpec? = null
     private var bytesRead = 0L
@@ -94,6 +95,7 @@ internal class ChunkedDataSource(
                     position = dataSpec.position,
                     knownContentLength = null,
                     chunkLength = chunkLength,
+                    initialChunkLength = initialChunkLength,
                 )
             }
         val chunkSpec = length?.let { dataSpec.subrange(0L, it) } ?: dataSpec

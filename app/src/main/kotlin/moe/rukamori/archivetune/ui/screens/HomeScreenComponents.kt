@@ -74,6 +74,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,6 +103,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Size
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
 import moe.rukamori.archivetune.R
 import moe.rukamori.archivetune.constants.ListThumbnailSize
 import moe.rukamori.archivetune.constants.QuickPicksDisplayMode
@@ -146,6 +148,7 @@ import moe.rukamori.archivetune.ui.player.EditorialMorphShape
 import moe.rukamori.archivetune.ui.utils.YtimgResizePolicy
 import moe.rukamori.archivetune.ui.utils.navigateToAlbum
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
+import moe.rukamori.archivetune.ui.utils.prefetchOnTouchDown
 import moe.rukamori.archivetune.ui.utils.resize
 import moe.rukamori.archivetune.utils.joinByBullet
 import moe.rukamori.archivetune.utils.makeTimeString
@@ -977,6 +980,10 @@ fun SpeedDialSection(
                                                         .size(tileSize)
                                                         .clip(MaterialTheme.shapes.large)
                                                         .focusable()
+                                                        .prefetchOnTouchDown(
+                                                            mediaId = (localItem as? Song)?.id,
+                                                            playerConnection = playerConnection,
+                                                        )
                                                         .combinedClickable(
                                                             onClick = {
                                                                 when (localItem) {
@@ -1753,10 +1760,30 @@ private fun FeaturedPlaylistCardsSection(
     val layoutDirection = LocalLayoutDirection.current
     val startPadding = horizontalInsets.calculateStartPadding(layoutDirection) + 16.dp
     val endPadding = horizontalInsets.calculateEndPadding(layoutDirection) + 16.dp
+    val rowState = rememberLazyListState()
+
+    LaunchedEffect(rowState, section.featuredCards, songsById, playerConnection) {
+        snapshotFlow {
+            rowState.layoutInfo.visibleItemsInfo.map { it.index }
+        }.distinctUntilChanged().collect { visibleIndices ->
+            val visibleSongIds =
+                visibleIndices
+                    .asSequence()
+                    .mapNotNull { index -> section.featuredCards.getOrNull(index) }
+                    .flatMap { card -> card.itemIds.asSequence().filter { it in songsById }.take(3) }
+                    .distinct()
+                    .take(5)
+                    .toList()
+            if (visibleSongIds.isNotEmpty()) {
+                playerConnection.prefetchViewport(visibleSongIds, maxCount = 5)
+            }
+        }
+    }
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val cardWidth = (maxWidth - 40.dp).coerceAtLeast(264.dp).coerceAtMost(520.dp)
         LazyRow(
+            state = rowState,
             contentPadding = PaddingValues(start = startPadding, end = endPadding),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -1802,17 +1829,27 @@ private fun FeaturedPlaylistCard(
         }
     val sequentialEndpoint = remember(card.playEndpoint, card.id) { card.playEndpoint ?: WatchEndpoint(playlistId = card.id) }
     val playPlaylist =
-        remember(sequentialEndpoint, playerConnection) {
-            { playerConnection.playQueue(YouTubeQueue.playlist(sequentialEndpoint)) }
+        remember(sequentialEndpoint, songs, playerConnection) {
+            {
+                playerConnection.playQueue(
+                    YouTubeQueue.playlist(
+                        endpoint = sequentialEndpoint,
+                        preloadItem = songs.firstOrNull()?.toMediaMetadata(),
+                    ),
+                )
+            }
         }
     val secondaryEndpoint = card.radioEndpoint ?: card.shuffleEndpoint
     val playSecondary =
-        remember(card.id, card.radioEndpoint, secondaryEndpoint, playerConnection) {
+        remember(card.id, card.radioEndpoint, secondaryEndpoint, songs, playerConnection) {
             secondaryEndpoint?.let { endpoint ->
                 {
                     val queue =
                         if (card.radioEndpoint != null) {
-                            YouTubeQueue.playlist(endpoint)
+                            YouTubeQueue.playlist(
+                                endpoint = endpoint,
+                                preloadItem = songs.firstOrNull()?.toMediaMetadata(),
+                            )
                         } else {
                             YouTubeQueue.shuffledPlaylist(card.id, endpoint)
                         }
@@ -1926,12 +1963,17 @@ private fun FeaturedPlaylistCard(
                         )
                     }
                 val playSong =
-                    remember(song.id, songEndpoint, mediaMetadata?.id, playerConnection) {
+                    remember(song, songEndpoint, mediaMetadata?.id, playerConnection) {
                         {
                             if (song.id == mediaMetadata?.id) {
                                 playerConnection.player.togglePlayPause()
                             } else {
-                                playerConnection.playQueue(YouTubeQueue.playlist(songEndpoint))
+                                playerConnection.playQueue(
+                                    YouTubeQueue.playlist(
+                                        endpoint = songEndpoint,
+                                        preloadItem = song.toMediaMetadata(),
+                                    ),
+                                )
                             }
                         }
                     }
@@ -1944,6 +1986,7 @@ private fun FeaturedPlaylistCard(
                     modifier =
                         Modifier
                             .fillMaxWidth()
+                            .prefetchOnTouchDown(song.id, playerConnection)
                             .combinedClickable(
                                 onClick = playSong,
                                 onLongClick = {
@@ -2060,6 +2103,7 @@ private fun YouTubeGridItemWrapper(
         modifier =
             modifier
                 .focusable()
+                .prefetchOnTouchDown((item as? SongItem)?.id, playerConnection)
                 .combinedClickable(
                     onClick = {
                         when (item) {

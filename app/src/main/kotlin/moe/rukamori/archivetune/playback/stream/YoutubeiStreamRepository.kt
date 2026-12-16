@@ -219,6 +219,7 @@ class YoutubeiStreamRepository
                         streamUrl = url,
                         contentLength = resolved.contentLength,
                         requestHeaders = resolved.requestHeaders,
+                        optimistic = priority == StreamResolutionPriority.FOREGROUND && request.purpose == StreamPurpose.PLAYBACK,
                     )
                 }
             val streamUrl = verifiedStream?.url ?: resolvedUrl
@@ -271,6 +272,7 @@ class YoutubeiStreamRepository
             streamUrl: HttpUrl,
             contentLength: Long,
             requestHeaders: Map<String, String>,
+            optimistic: Boolean,
         ): VerifiedGvsStream? {
             if (streamUrl.queryParameter("pot").isNullOrBlank() || streamUrl.queryParameter("sabr") == "1") return null
             return try {
@@ -286,6 +288,7 @@ class YoutubeiStreamRepository
                         )
                     },
                     requestHeaders = requestHeaders,
+                    optimistic = optimistic,
                 )
             } catch (failure: YoutubeiException) {
                 if (failure.kind != YoutubeiFailureKind.PO_TOKEN) throw failure

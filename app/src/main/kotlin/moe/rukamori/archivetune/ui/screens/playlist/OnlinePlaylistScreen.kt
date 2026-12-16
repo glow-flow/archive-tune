@@ -83,6 +83,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.offline.Download
 import androidx.navigation.NavController
 import com.valentinilk.shimmer.shimmer
+import kotlinx.coroutines.flow.distinctUntilChanged
 import moe.rukamori.archivetune.LocalDatabase
 import moe.rukamori.archivetune.LocalDownloadUtil
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
@@ -125,6 +126,7 @@ import moe.rukamori.archivetune.ui.utils.backToMain
 import moe.rukamori.archivetune.ui.utils.formatCompactCount
 import moe.rukamori.archivetune.ui.utils.headerDownloadState
 import moe.rukamori.archivetune.ui.utils.navigateToArtist
+import moe.rukamori.archivetune.ui.utils.prefetchOnTouchDown
 import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
 import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.rememberPreference
@@ -274,6 +276,23 @@ fun OnlinePlaylistScreen(
                 lastVisibleIndex >= songs.size - 5
             ) {
                 viewModel.loadMoreSongs()
+            }
+        }
+    }
+
+    LaunchedEffect(lazyListState, songs) {
+        snapshotFlow {
+            lazyListState.layoutInfo.visibleItemsInfo.firstOrNull()?.index
+        }.distinctUntilChanged().collect { firstVisibleIndex ->
+            if (firstVisibleIndex == null || wrappedSongs.isEmpty()) return@collect
+            val startSongIndex = (firstVisibleIndex - headerItems).coerceAtLeast(0)
+            val visibleSongIds =
+                wrappedSongs
+                    .drop(startSongIndex)
+                    .take(5)
+                    .map { it.item.second.id }
+            if (visibleSongIds.isNotEmpty()) {
+                playerConnection.prefetchViewport(visibleSongIds, maxCount = 5)
             }
         }
     }
@@ -683,6 +702,7 @@ fun OnlinePlaylistScreen(
                             },
                             modifier =
                                 Modifier
+                                    .prefetchOnTouchDown(song.item.second.id, playerConnection)
                                     .combinedClickable(
                                         enabled = !hideExplicit || !song.item.second.explicit,
                                         onClick = {

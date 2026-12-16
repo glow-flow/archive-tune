@@ -13,15 +13,17 @@ internal fun resolveStreamChunkLength(
     knownContentLength: Long?,
     chunkLength: Long,
     mimeType: String? = null,
+    initialChunkLength: Long = chunkLength,
 ): Long? {
-    if (chunkLength <= 0L || position < 0L) return null
+    val activeChunkLength = if (position == 0L && initialChunkLength > 0L) initialChunkLength else chunkLength
+    if (activeChunkLength <= 0L || chunkLength <= 0L || position < 0L) return null
     if (knownContentLength != null && position >= knownContentLength) return null
     if (requestedLength <= 0L && mimeType.requiresOpenEndedRead()) return null
 
     val remainingLength = knownContentLength?.minus(position)?.takeIf { it > 0L }
     val resolvedLength =
         listOfNotNull(
-            chunkLength,
+            activeChunkLength,
             requestedLength.takeIf { it > 0L },
             remainingLength,
         ).minOrNull()

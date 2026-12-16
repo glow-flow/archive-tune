@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -68,6 +69,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.offline.Download
 import androidx.navigation.NavController
+import kotlinx.coroutines.flow.distinctUntilChanged
 import moe.rukamori.archivetune.LocalDownloadUtil
 import moe.rukamori.archivetune.LocalPlayerAwareWindowInsets
 import moe.rukamori.archivetune.LocalPlayerConnection
@@ -105,6 +107,7 @@ import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.ItemWrapper
 import moe.rukamori.archivetune.ui.utils.backToMain
 import moe.rukamori.archivetune.ui.utils.headerDownloadState
+import moe.rukamori.archivetune.ui.utils.prefetchOnTouchDown
 import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
 import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.makeTimeString
@@ -313,6 +316,23 @@ fun AutoPlaylistScreen(
     val headerItems by remember {
         derivedStateOf {
             if (songs.isNotEmpty() && !isSearching) 2 else 0
+        }
+    }
+
+    LaunchedEffect(lazyListState, songs) {
+        snapshotFlow {
+            lazyListState.layoutInfo.visibleItemsInfo.firstOrNull()?.index
+        }.distinctUntilChanged().collect { firstVisibleIndex ->
+            if (firstVisibleIndex == null || filteredSongs.isEmpty()) return@collect
+            val startSongIndex = (firstVisibleIndex - headerItems).coerceAtLeast(0)
+            val visibleSongIds =
+                filteredSongs
+                    .drop(startSongIndex)
+                    .take(5)
+                    .map { it.item.song.id }
+            if (visibleSongIds.isNotEmpty()) {
+                playerConnection.prefetchViewport(visibleSongIds, maxCount = 5)
+            }
         }
     }
 
@@ -621,6 +641,7 @@ fun AutoPlaylistScreen(
                             modifier =
                                 Modifier
                                     .fillMaxWidth()
+                                    .prefetchOnTouchDown(songWrapper.item.song.id, playerConnection)
                                     .combinedClickable(
                                         onClick = {
                                             if (!selection || selectedCount == 0) {

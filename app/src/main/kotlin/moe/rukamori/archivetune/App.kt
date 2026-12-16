@@ -13,6 +13,8 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.datastore.preferences.core.edit
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -103,6 +105,9 @@ class App :
     lateinit var restoreLauncherEntry: RestoreLauncherEntryUseCase
 
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val botGuardWarmupLock = Any()
+    private var pendingBotGuardWarmup: Runnable? = null
 
     @Volatile private var isInitialized = false
 
@@ -326,7 +331,7 @@ class App :
                             prev.poTokenSubs == authState.poTokenSubs &&
                             prev.poTokenSubsVideoId == authState.poTokenSubsVideoId &&
                             prev.webClientPoTokenEnabled == authState.webClientPoTokenEnabled
-                    if (!isStartupEnrichmentOnly) {
+                    if (prev != null && !isStartupEnrichmentOnly) {
                         resolveAudioStream.clear()
                         YTPlayerUtils.clearPlaybackAuthCaches()
                         BotGuardTokenGenerator.invalidateAll()
@@ -336,9 +341,11 @@ class App :
                         runCatching { youtubeiStreamRepository.preWarm() }
                             .onFailure { if (it is CancellationException) throw it }
                     }
-                    applicationScope.launch(Dispatchers.IO) {
-                        runCatching { YTPlayerUtils.preWarmYoutubeiPoTokens(authState) }
-                            .onFailure { if (it is CancellationException) throw it }
+                    val contentBinding = authState.poTokenContentBinding()
+                    if (!contentBinding.isNullOrBlank()) {
+                        val hasValidDiskToken = BotGuardTokenGenerator.getCachedSessionToken(contentBinding) != null
+                        val delayMs = if (hasValidDiskToken) 5_000L else 600L
+                        scheduleBotGuardWarmUp(contentBinding, delayMs)
                     }
                 }
         }
@@ -427,6 +434,24 @@ class App :
                 .collect { (serviceConfig, sessionKey) ->
                     serviceConfig.apply(sessionKey)
                 }
+        }
+    }
+
+    private fun scheduleBotGuardWarmUp(
+        sessionId: String,
+        delayMs: Long,
+    ) {
+        val runnable =
+            Runnable {
+                Looper.myQueue().addIdleHandler {
+                    BotGuardTokenGenerator.ensureWarmingInBackground(sessionId)
+                    false
+                }
+            }
+        synchronized(botGuardWarmupLock) {
+            pendingBotGuardWarmup?.let(mainHandler::removeCallbacks)
+            pendingBotGuardWarmup = runnable
+            mainHandler.postDelayed(runnable, delayMs)
         }
     }
 

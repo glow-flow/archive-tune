@@ -35,13 +35,18 @@ internal class GvsPoTokenVerifier(
 ) {
     @Volatile
     private var acceptedMinter: AcceptedMinter? = null
+    private val rejectedBindings = LinkedHashMap<Long, MutableSet<GvsPoTokenBinding>>()
 
     suspend fun verify(
         streamUrl: HttpUrl,
         contentLength: Long,
         mint: suspend () -> MintedGvsPoTokens,
         requestHeaders: Map<String, String> = emptyMap(),
+        optimistic: Boolean = false,
     ): VerifiedGvsStream {
+        if (optimistic) {
+            return verifyOptimistic(streamUrl, mint)
+        }
         val probeRange = checkedByteRange(contentLength)
         repeat(maxMinterAttempts) {
             val tokens = mint()
@@ -79,6 +84,35 @@ internal class GvsPoTokenVerifier(
         )
     }
 
+    private suspend fun verifyOptimistic(
+        streamUrl: HttpUrl,
+        mint: suspend () -> MintedGvsPoTokens,
+    ): VerifiedGvsStream {
+        repeat(maxMinterAttempts) {
+            val tokens = mint()
+            val candidates = tokens.candidates()
+            val rejectedForGeneration =
+                synchronized(this) {
+                    rejectedBindings[tokens.minterGeneration]?.toSet().orEmpty()
+                }
+            acceptedMinter
+                ?.takeIf { it.generation == tokens.minterGeneration && it.binding !in rejectedForGeneration }
+                ?.let { accepted -> candidates.firstOrNull { it.binding == accepted.binding } }
+                ?.let { return streamUrl.verifiedWith(it, tokens) }
+
+            val nextCandidate = candidates.firstOrNull { it.binding !in rejectedForGeneration }
+            if (nextCandidate != null) {
+                return streamUrl.verifiedWith(nextCandidate, tokens)
+            }
+            replaceMinter(tokens.minterGeneration)
+        }
+        throw YoutubeiException(
+            kind = YoutubeiFailureKind.PO_TOKEN,
+            message = "YouTube rejected playback tokens from $maxMinterAttempts token generators",
+            httpStatus = HTTP_FORBIDDEN,
+        )
+    }
+
     fun reportRejected(
         minterGeneration: Long,
         binding: GvsPoTokenBinding,
@@ -86,6 +120,11 @@ internal class GvsPoTokenVerifier(
         val rejected = AcceptedMinter(minterGeneration, binding)
         synchronized(this) {
             if (acceptedMinter == rejected) acceptedMinter = null
+            rejectedBindings.getOrPut(minterGeneration) { mutableSetOf() }.add(binding)
+            while (rejectedBindings.size > MAX_TRACKED_REJECTED_GENERATIONS) {
+                val eldestKey = rejectedBindings.keys.firstOrNull() ?: break
+                rejectedBindings.remove(eldestKey)
+            }
         }
     }
 
@@ -123,5 +162,6 @@ internal class GvsPoTokenVerifier(
     private companion object {
         const val UNCHECKED_PREFIX_BYTES = 1_000_000L
         const val HTTP_FORBIDDEN = 403
+        const val MAX_TRACKED_REJECTED_GENERATIONS = 16
     }
 }

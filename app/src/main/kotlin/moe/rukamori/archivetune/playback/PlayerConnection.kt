@@ -245,6 +245,14 @@ class PlayerConnection(
         service.playQueue(queue)
     }
 
+    fun prefetchViewport(mediaIds: List<String>, maxCount: Int = 5) {
+        service.prefetchViewportStreams(mediaIds, maxCount)
+    }
+
+    fun prefetchOnTouchDown(mediaId: String) {
+        service.prefetchStreamOnTouchDown(mediaId)
+    }
+
     fun startRadioSeamlessly() {
         service.startRadioSeamlessly()
     }

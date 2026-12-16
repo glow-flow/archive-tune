@@ -38,7 +38,7 @@ class GvsPoTokenVerifierPropertyTest {
         forAllSuspend(
             gen = lengthGen,
             iterations = 300,
-            name = "GvsPoTokenVerifier probes byte >= UNCHECKED_PREFIX_BYTES",
+            name = "GvsPoTokenVerifier probes last byte for long streams or 0 for unknown length",
         ) { contentLength ->
             val probedRanges = mutableListOf<LongRange>()
             val verifier =
@@ -61,9 +61,13 @@ class GvsPoTokenVerifierPropertyTest {
             assertEquals(1, probedRanges.size)
             val range = probedRanges.single()
             assertEquals(range.first, range.last)
-            val expectedByte = if (contentLength > UNCHECKED_PREFIX_BYTES) contentLength - 1L else UNCHECKED_PREFIX_BYTES
+            val expectedByte = if (contentLength > 0L) contentLength - 1L else 0L
             assertEquals(expectedByte, range.first)
-            assertTrue(range.first >= UNCHECKED_PREFIX_BYTES)
+            if (contentLength > UNCHECKED_PREFIX_BYTES) {
+                assertTrue(range.first >= UNCHECKED_PREFIX_BYTES)
+            } else {
+                assertEquals(0L, range.first)
+            }
             assertEquals("vid-1", verified.url.queryParameter("pot"))
             assertEquals(GvsPoTokenBinding.VIDEO, verified.binding)
         }
@@ -74,15 +78,15 @@ class GvsPoTokenVerifierPropertyTest {
         forAllSuspend(
             gen = Gen.long(1L..UNCHECKED_PREFIX_BYTES),
             iterations = 300,
-            name = "GvsPoTokenVerifier short stream skips probe and does not vouch for minter",
+            name = "GvsPoTokenVerifier short stream probes last byte and does not vouch for minter",
         ) { shortLength ->
-            var probeCount = 0
+            val probedRanges = mutableListOf<LongRange>()
             val verifier =
                 GvsPoTokenVerifier(
                     maxMinterAttempts = 2,
                     replaceMinter = {},
-                    probeStatus = { _, _, _ ->
-                        probeCount++
+                    probeStatus = { _, range, _ ->
+                        probedRanges += range
                         206
                     },
                 )
@@ -93,7 +97,8 @@ class GvsPoTokenVerifierPropertyTest {
                     contentLength = shortLength,
                     mint = { MintedGvsPoTokens(videoToken = "vid-1", sessionToken = "ses-1", minterGeneration = 1L) },
                 )
-            assertEquals(0, probeCount)
+            assertEquals(1, probedRanges.size)
+            assertEquals((shortLength - 1L)..(shortLength - 1L), probedRanges.single())
             assertEquals(GvsPoTokenBinding.VIDEO, shortVerified.binding)
 
             // Subsequent long stream with same generation must still probe
@@ -102,7 +107,8 @@ class GvsPoTokenVerifierPropertyTest {
                 contentLength = UNCHECKED_PREFIX_BYTES + 1L,
                 mint = { MintedGvsPoTokens(videoToken = "vid-1", sessionToken = "ses-1", minterGeneration = 1L) },
             )
-            assertEquals(1, probeCount)
+            assertEquals(2, probedRanges.size)
+            assertEquals(UNCHECKED_PREFIX_BYTES..UNCHECKED_PREFIX_BYTES, probedRanges.last())
         }
     }
 
@@ -210,6 +216,64 @@ class GvsPoTokenVerifierPropertyTest {
                 mint = { MintedGvsPoTokens(videoToken = "vid-$genId", sessionToken = "ses-$genId", minterGeneration = genId) },
             )
             assertEquals(if (reportMatching) 4 else 2, probes)
+        }
+    }
+
+    @Test
+    fun optimisticModeNeverProbesAndReplacesMinterOnlyWhenAllBindingsRejected() {
+        forAllSuspend(
+            genA = Gen.long(1L..100L),
+            genB = Gen.boolean(),
+            iterations = 300,
+            name = "GvsPoTokenVerifier optimistic mode skips probes and reacts to rejections",
+        ) { startGen, hasSessionToken ->
+            var generation = startGen
+            var probes = 0
+            val replaced = mutableListOf<Long>()
+            val verifier =
+                GvsPoTokenVerifier(
+                    maxMinterAttempts = 3,
+                    replaceMinter = { rejectedGen ->
+                        replaced += rejectedGen
+                        generation += 1L
+                    },
+                    probeStatus = { _, _, _ ->
+                        probes++
+                        403
+                    },
+                )
+            val mint = {
+                MintedGvsPoTokens(
+                    videoToken = "vid-$generation",
+                    sessionToken = if (hasSessionToken) "ses-$generation" else null,
+                    minterGeneration = generation,
+                )
+            }
+
+            val first = verifier.verify(streamUrl, 4_000_000L, mint, optimistic = true)
+            assertEquals(GvsPoTokenBinding.VIDEO, first.binding)
+            assertEquals("vid-$startGen", first.url.queryParameter("pot"))
+            assertEquals(0, probes)
+            assertEquals(emptyList<Long>(), replaced)
+
+            verifier.reportRejected(first.minterGeneration, first.binding)
+            val second = verifier.verify(streamUrl, 4_000_000L, mint, optimistic = true)
+            if (hasSessionToken) {
+                assertEquals(GvsPoTokenBinding.SESSION, second.binding)
+                assertEquals("ses-$startGen", second.url.queryParameter("pot"))
+                assertEquals(emptyList<Long>(), replaced)
+
+                verifier.reportRejected(second.minterGeneration, second.binding)
+                val third = verifier.verify(streamUrl, 4_000_000L, mint, optimistic = true)
+                assertEquals(GvsPoTokenBinding.VIDEO, third.binding)
+                assertEquals("vid-${startGen + 1L}", third.url.queryParameter("pot"))
+                assertEquals(listOf(startGen), replaced)
+            } else {
+                assertEquals(GvsPoTokenBinding.VIDEO, second.binding)
+                assertEquals("vid-${startGen + 1L}", second.url.queryParameter("pot"))
+                assertEquals(listOf(startGen), replaced)
+            }
+            assertEquals(0, probes)
         }
     }
 

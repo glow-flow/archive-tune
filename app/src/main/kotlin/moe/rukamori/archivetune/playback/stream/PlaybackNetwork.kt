@@ -19,26 +19,120 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import timber.log.Timber
 import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.Proxy
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+private const val DNS_CACHE_TTL_SECONDS = 60L
+private const val NETWORK_CONFIG_CACHE_TTL_MS = 2_000L
+
+private class CachingDns(
+    private val delegate: Dns,
+    private val ttlNanos: Long = TimeUnit.SECONDS.toNanos(DNS_CACHE_TTL_SECONDS),
+) : Dns {
+    private data class CacheEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtNanos: Long,
+    )
+
+    private val cache = ConcurrentHashMap<String, CacheEntry>()
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val key = hostname.lowercase(Locale.US)
+        val now = System.nanoTime()
+        val cached = cache[key]
+        if (cached != null && cached.expiresAtNanos > now && cached.addresses.isNotEmpty()) {
+            return cached.addresses
+        }
+        val resolved = delegate.lookup(hostname)
+        if (resolved.isNotEmpty()) {
+            cache[key] = CacheEntry(resolved, now + ttlNanos)
+        }
+        return resolved
+    }
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is CachingDns && delegate == other.delegate && ttlNanos == other.ttlNanos)
+
+    override fun hashCode(): Int = 31 * delegate.hashCode() + ttlNanos.hashCode()
+}
+
+private data class CachedNetworkConfig(
+    val networkHandle: Long?,
+    val proxy: Proxy?,
+    val proxyUsername: String?,
+    val proxyPassword: String?,
+    val baseDns: Dns,
+    val configuration: YoutubeiNetworkConfiguration,
+    val expiresAtNanos: Long,
+)
+
+@Volatile
+private var cachedDnsWrapper: Pair<Dns, CachingDns>? = null
+
+@Volatile
+private var cachedNetworkConfig: CachedNetworkConfig? = null
+
+private fun cachingDnsFor(delegate: Dns): Dns {
+    val existing = cachedDnsWrapper
+    if (existing != null && existing.first === delegate) {
+        return existing.second
+    }
+    val wrapped = CachingDns(delegate)
+    cachedDnsWrapper = delegate to wrapped
+    return wrapped
+}
 
 internal fun playbackNetworkConfiguration(context: Context): YoutubeiNetworkConfiguration {
     val manager = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
     val network = manager.activeNetwork
-    val networkIdentity = "${network?.networkHandle}:${network?.let(manager::getLinkProperties)}"
+    val networkHandle = network?.networkHandle
     val proxy = YouTube.streamProxy
-    return YoutubeiNetworkConfiguration(
-        proxy = proxy,
-        proxyUsername = YouTube.proxyUsername,
-        proxyPassword = YouTube.proxyPassword,
-        dns = if (proxy == null) playbackAddressFamilyFallback.dns(networkIdentity, YouTube.dns) else YouTube.dns,
-        networkIdentity = networkIdentity,
-    )
+    val proxyUsername = YouTube.proxyUsername
+    val proxyPassword = YouTube.proxyPassword
+    val baseDns = YouTube.dns
+    val now = System.nanoTime()
+    val cached = cachedNetworkConfig
+    if (cached != null &&
+        cached.expiresAtNanos > now &&
+        cached.networkHandle == networkHandle &&
+        cached.proxy == proxy &&
+        cached.proxyUsername == proxyUsername &&
+        cached.proxyPassword == proxyPassword &&
+        cached.baseDns === baseDns
+    ) {
+        return cached.configuration
+    }
+
+    val networkIdentity = "$networkHandle:${network?.let(manager::getLinkProperties)}"
+    val cachedDns = cachingDnsFor(baseDns)
+    val configuration =
+        YoutubeiNetworkConfiguration(
+            proxy = proxy,
+            proxyUsername = proxyUsername,
+            proxyPassword = proxyPassword,
+            dns = if (proxy == null) playbackAddressFamilyFallback.dns(networkIdentity, cachedDns) else cachedDns,
+            networkIdentity = networkIdentity,
+        )
+    cachedNetworkConfig =
+        CachedNetworkConfig(
+            networkHandle = networkHandle,
+            proxy = proxy,
+            proxyUsername = proxyUsername,
+            proxyPassword = proxyPassword,
+            baseDns = baseDns,
+            configuration = configuration,
+            expiresAtNanos = now + TimeUnit.MILLISECONDS.toNanos(NETWORK_CONFIG_CACHE_TTL_MS),
+        )
+    return configuration
 }
 
 internal class PlaybackHttpClient(
     context: Context,
     private val baseClient: OkHttpClient,
-    private val connectionPool: () -> ConnectionPool = { ConnectionPool() },
+    private val connectionPool: () -> ConnectionPool = { ConnectionPool(12, 5, TimeUnit.MINUTES) },
 ) : Call.Factory {
     private val appContext = context.applicationContext
 

@@ -412,6 +412,24 @@ object YTPlayerUtils {
             } else {
                 authState
             }
+        val contentBinding = resolvedAuthState.poTokenContentBinding()
+        if (!contentBinding.isNullOrBlank()) {
+            val cachedSession = BotGuardTokenGenerator.getCachedSessionToken(contentBinding)
+            if (cachedSession != null) {
+                BotGuardTokenGenerator.ensureWarmingInBackground(contentBinding)
+                val cachedPlayer =
+                    BotGuardTokenGenerator.getCachedPlayerToken(videoId, contentBinding)
+                        ?: cachedSession.first
+                return resolvedAuthState.withGeneratedPoTokens(
+                    videoId,
+                    PoTokenResult(
+                        playerToken = cachedPlayer,
+                        sessionToken = cachedSession.first,
+                        minterGeneration = BotGuardTokenGenerator.currentGeneration(),
+                    ),
+                )
+            }
+        }
         return resolvedAuthState.withGeneratedPoTokens(videoId, mintRequiredYoutubeiPoTokens(videoId, resolvedAuthState))
     }
 
@@ -856,8 +874,17 @@ object YTPlayerUtils {
         networkMetered: Boolean?,
     ): PlaybackData {
         Timber.tag(logTag).i("Fetching player response for videoId: $videoId, playlistId: $playlistId")
-        val signatureTimestamp = getSignatureTimestampOrNull(videoId)
-        Timber.tag(logTag).v("Signature timestamp: $signatureTimestamp")
+        var cachedSignatureTimestamp: Int? = null
+        var signatureTimestampResolved = false
+        suspend fun signatureTimestampFor(client: YouTubeClient): Int? {
+            if (!client.useSignatureTimestamp) return null
+            if (!signatureTimestampResolved) {
+                cachedSignatureTimestamp = getSignatureTimestampOrNull(videoId)
+                signatureTimestampResolved = true
+                Timber.tag(logTag).v("Signature timestamp: $cachedSignatureTimestamp")
+            }
+            return cachedSignatureTimestamp
+        }
 
         var authState = YouTube.currentPlaybackAuthState()
         val hasLoginCookie = authState.hasLoginCookie
@@ -921,7 +948,7 @@ object YTPlayerUtils {
                 videoId = videoId,
                 playlistId = playlistId,
                 client = metadataClient,
-                signatureTimestamp = signatureTimestamp,
+                signatureTimestamp = signatureTimestampFor(metadataClient),
                 poToken = metadataPoToken,
                 setLogin = canUseLoggedInPlayback && metadataClient.supportsCookieAuthentication,
                 authState = authState,
@@ -961,7 +988,7 @@ object YTPlayerUtils {
                     videoId = videoId,
                     playlistId = playlistId,
                     client = metadataClient,
-                    signatureTimestamp = signatureTimestamp,
+                    signatureTimestamp = signatureTimestampFor(metadataClient),
                     poToken = metadataPoToken,
                     setLogin = canUseLoggedInPlayback && metadataClient.supportsCookieAuthentication,
                     authState = authState,
@@ -983,7 +1010,7 @@ object YTPlayerUtils {
                         videoId = videoId,
                         playlistId = playlistId,
                         client = fallbackClient,
-                        signatureTimestamp = signatureTimestamp,
+                        signatureTimestamp = signatureTimestampFor(fallbackClient),
                         poToken = authState.resolvePlayerPoToken(fallbackClient, videoId = videoId),
                         setLogin = useCookieAuthentication,
                         authState = authState,
@@ -1086,7 +1113,7 @@ object YTPlayerUtils {
                             videoId = videoId,
                             playlistId = playlistId,
                             client = client,
-                            signatureTimestamp = signatureTimestamp,
+                            signatureTimestamp = signatureTimestampFor(client),
                             poToken = authState.resolvePlayerPoToken(client, videoId = videoId),
                             setLogin = requestUsesCookieAuthentication,
                             authState = authState,
@@ -1143,7 +1170,7 @@ object YTPlayerUtils {
                                     videoId = videoId,
                                     playlistId = playlistId,
                                     client = client,
-                                    signatureTimestamp = signatureTimestamp,
+                                    signatureTimestamp = signatureTimestampFor(client),
                                     poToken = authState.resolvePlayerPoToken(client, videoId = videoId),
                                     setLogin = requestUsesCookieAuthentication,
                                     authState = authState,
@@ -1403,7 +1430,12 @@ object YTPlayerUtils {
     ): Result<PlayerResponse> {
         Timber.tag(logTag).i("Fetching metadata player response for videoId: $videoId")
 
-        val signatureTimestamp = getSignatureTimestampOrNull(videoId)
+        val signatureTimestamp =
+            if (MAIN_CLIENT.useSignatureTimestamp) {
+                getSignatureTimestampOrNull(videoId)
+            } else {
+                null
+            }
         var resolvedAuthState = authState
         val sessionId = resolvedAuthState.sessionId
 

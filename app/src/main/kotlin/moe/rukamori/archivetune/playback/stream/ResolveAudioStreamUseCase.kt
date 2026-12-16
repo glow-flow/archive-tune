@@ -16,13 +16,17 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import io.ktor.client.plugins.ClientRequestException
 import io.ktor.client.plugins.ResponseException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.guava.future
@@ -30,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import moe.rukamori.archivetune.constants.DataSyncIdKey
 import moe.rukamori.archivetune.constants.VisitorDataKey
 import moe.rukamori.archivetune.innertube.PlaybackAuthState
@@ -51,6 +56,8 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
@@ -62,6 +69,9 @@ class ResolveAudioStreamUseCase
         @ApplicationContext private val context: Context,
         private val youtubeiRepository: YoutubeiStreamRepository,
         private val moduleAudio: moe.rukamori.archivetune.modules.ResolveModuleAudioUseCase,
+        private val clientPinner: AdaptiveClientPinner,
+        private val fastNativeResolver: FastNativeStreamResolver,
+        private val diskCache: DiskStreamUrlCache,
     ) {
         private data class CacheKey(
             val mediaId: String,
@@ -106,6 +116,14 @@ class ResolveAudioStreamUseCase
         private val sessionResetMutex = Mutex()
         private val sessionResetRequired = AtomicBoolean(false)
         private val loginContextMutex = Mutex()
+        private val hydrated = CompletableDeferred<Unit>()
+        private val persistDebounceJob = AtomicReference<Job?>(null)
+
+        init {
+            scope.launch {
+                hydrateFromDisk()
+            }
+        }
 
         suspend operator fun invoke(request: AudioStreamRequest): ResolvedAudioStream =
             resolve(request, ResolutionConsumer.PLAYBACK)
@@ -121,6 +139,7 @@ class ResolveAudioStreamUseCase
             if (request.allowModules && request.pinnedFormatId == null) {
                 moduleAudio.resolve(request.mediaId, request.moduleMetadata)?.let { return it.toResolvedAudioStream() }
             }
+            withTimeoutOrNull(DISK_HYDRATE_TIMEOUT_MS) { hydrated.await() }
             val key = request.cacheKey()
             val priority = request.resolutionPriority(consumer)
             val lease = acquireResolution(key, request, consumer, priority)
@@ -357,10 +376,13 @@ class ResolveAudioStreamUseCase
                         .mapNotNull { inFlight.remove(it)?.deferred }
                 }
             deferredsToCancel.forEach { it.cancel() }
+            scheduleDiskPersist()
         }
 
         fun invalidateUrl(url: String) {
-            cache.entries.removeIf { it.value.url == url }
+            if (cache.entries.removeIf { it.value.url == url }) {
+                scheduleDiskPersist()
+            }
         }
 
         fun reportRejectedStream(
@@ -381,19 +403,30 @@ class ResolveAudioStreamUseCase
                         (mediaId != null && entry.key.mediaId == mediaId)
                 }
             }
+            scheduleDiskPersist()
             if (rejected.source != StreamSource.YOUTUBEI) return
             if (YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(url)) return
             if (rejectedEntry.key.network != playbackNetworkConfiguration(context)) return
+            FastStreamLane.fromRuntimeVersion(rejected.runtimeVersion)?.let { lane ->
+                clientPinner.recordFailure(lane)
+                Timber.tag(TAG).w(
+                    "Stream rejected native lane %s for %s; tripped circuit breaker",
+                    lane.name,
+                    rejectedEntry.key.mediaId,
+                )
+            }
             val rejectedBinding = rejected.gvsPoTokenBinding ?: return
             val rejectedGeneration = rejected.gvsPoTokenMinterGeneration ?: return
             youtubeiRepository.reportRejectedGvsPoToken(rejectedGeneration, rejectedBinding)
             synchronized(inFlightLock) {
                 cache.entries.removeIf { it.value.gvsPoTokenMinterGeneration == rejectedGeneration }
             }
+            scheduleDiskPersist()
         }
 
         fun invalidateSession() {
             sessionResetRequired.set(true)
+            clientPinner.reset()
             clear()
         }
 
@@ -430,6 +463,10 @@ class ResolveAudioStreamUseCase
                     inFlight.values.map(InFlightResolution::deferred).also { inFlight.clear() }
                 }
             deferredsToCancel.forEach { it.cancel() }
+            persistDebounceJob.getAndSet(null)?.cancel()
+            scope.launch {
+                runCatching { diskCache.clear() }
+            }
         }
 
         private suspend fun resolveUncached(
@@ -466,33 +503,123 @@ class ResolveAudioStreamUseCase
                         }
                     }
                 }
-                try {
-                    resolveWithAuth(request, priority)
-                } catch (failure: Exception) {
-                    if (failure is CancellationException) throw failure
-                    val rejectedLogin = failure is YTPlayerUtils.InvalidPlaybackLoginContextException ||
-                        failure is YTPlayerUtils.BotDetectionPlaybackException ||
-                        failure is YoutubeiException && failure.kind == YoutubeiFailureKind.HTTP &&
-                        failure.httpStatus in setOf(401, 403)
-                    val accountWithoutDirectStream =
-                        (failure is YTPlayerUtils.BadStreamPlayerResponseException &&
-                            (failure.cause as? YoutubeiException)?.kind == YoutubeiFailureKind.NO_FORMAT) ||
-                            (failure is YoutubeiException && failure.kind == YoutubeiFailureKind.NO_FORMAT)
-                    if (!request.authState.hasLoginCookie || !rejectedLogin && !accountWithoutDirectStream) throw failure
-                    try {
-                        resolveWithAuth(request.copy(authState = PlaybackAuthState.EMPTY), priority)
-                    } catch (anonymousFailure: Exception) {
-                        if (anonymousFailure is CancellationException) throw anonymousFailure
-                        YTPlayerUtils.resetAnonymousFallbackSession()
-                        if (anonymousFailure is YTPlayerUtils.LoginRequiredForPlaybackException ||
-                            anonymousFailure is YTPlayerUtils.BadStreamPlayerResponseException
-                        ) {
-                            failure.addSuppressed(anonymousFailure)
-                            throw failure
+                resolveWithHedgedRace(request, priority)
+            }
+
+        private suspend fun resolveWithHedgedRace(
+            request: AudioStreamRequest,
+            priority: StreamResolutionPriority,
+        ): ResolvedAudioStream {
+            val healthyLanes = clientPinner.orderedHealthyLanes()
+            if (healthyLanes.isEmpty()) {
+                return resolveWithAuthFallback(request, priority)
+            }
+
+            val isPinned = clientPinner.hasPinnedHealthyLane()
+            val racingLanes = healthyLanes.take(2)
+
+            return coroutineScope {
+                val winner = CompletableDeferred<ResolvedAudioStream>()
+                val remainingNative = AtomicInteger(racingLanes.size)
+                val allNativeFailed = CompletableDeferred<Unit>()
+                val jobs = mutableListOf<Job>()
+
+                racingLanes.forEachIndexed { index, lane ->
+                    val staggerMs =
+                        if (index == 0 || !isPinned) {
+                            0L
+                        } else {
+                            SECONDARY_HEDGE_DELAY_MS
                         }
-                        anonymousFailure.addSuppressed(failure)
-                        throw anonymousFailure
+                    jobs +=
+                        launch {
+                            if (staggerMs > 0L) {
+                                delay(staggerMs)
+                            }
+                            if (winner.isCompleted) return@launch
+                            val startedAt = SystemClock.elapsedRealtime()
+                            try {
+                                val resolved = fastNativeResolver.resolve(request, lane)
+                                val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+                                clientPinner.recordSuccess(lane, elapsedMs)
+                                winner.complete(resolved)
+                            } catch (cancellation: CancellationException) {
+                                throw cancellation
+                            } catch (failure: Throwable) {
+                                clientPinner.recordFailure(lane)
+                                Timber.tag(TAG).d(
+                                    failure,
+                                    "Fast native lane %s failed for %s",
+                                    lane.name,
+                                    request.mediaId,
+                                )
+                                if (remainingNative.decrementAndGet() == 0) {
+                                    allNativeFailed.complete(Unit)
+                                }
+                            }
+                        }
+                }
+
+                val fallbackJob =
+                    launch {
+                        withTimeoutOrNull(FALLBACK_HEDGE_DELAY_MS) {
+                            allNativeFailed.await()
+                        }
+                        if (winner.isCompleted) return@launch
+                        try {
+                            val resolved = resolveWithAuthFallback(request, priority)
+                            winner.complete(resolved)
+                        } catch (cancellation: CancellationException) {
+                            throw cancellation
+                        } catch (failure: Throwable) {
+                            if (remainingNative.get() > 0) {
+                                allNativeFailed.await()
+                            }
+                            if (!winner.isCompleted) {
+                                winner.completeExceptionally(failure)
+                            }
+                        }
                     }
+
+                try {
+                    winner.await()
+                } finally {
+                    jobs.forEach { it.cancel() }
+                    fallbackJob.cancel()
+                }
+            }
+        }
+
+        private suspend fun resolveWithAuthFallback(
+            request: AudioStreamRequest,
+            priority: StreamResolutionPriority,
+        ): ResolvedAudioStream =
+            try {
+                resolveWithAuth(request, priority)
+            } catch (failure: Exception) {
+                if (failure is CancellationException) throw failure
+                val rejectedLogin = failure is YTPlayerUtils.InvalidPlaybackLoginContextException ||
+                    failure is YTPlayerUtils.BotDetectionPlaybackException ||
+                    failure is YoutubeiException && failure.kind == YoutubeiFailureKind.HTTP &&
+                    failure.httpStatus in setOf(401, 403)
+                val accountWithoutDirectStream =
+                    (failure is YTPlayerUtils.BadStreamPlayerResponseException &&
+                        (failure.cause as? YoutubeiException)?.kind == YoutubeiFailureKind.NO_FORMAT) ||
+                        (failure is YoutubeiException && failure.kind == YoutubeiFailureKind.NO_FORMAT)
+                if (!request.authState.hasLoginCookie || !rejectedLogin && !accountWithoutDirectStream) throw failure
+                try {
+                    resolveWithAuth(request.copy(authState = PlaybackAuthState.EMPTY), priority)
+                } catch (anonymousFailure: Exception) {
+                    if (anonymousFailure is CancellationException) throw anonymousFailure
+                    YTPlayerUtils.resetAnonymousFallbackSession()
+                    if (anonymousFailure is YTPlayerUtils.LoginRequiredForPlaybackException ||
+                        anonymousFailure is YTPlayerUtils.BadStreamPlayerResponseException
+                    ) {
+                        failure.addSuppressed(anonymousFailure)
+                        throw failure
+                    }
+                    anonymousFailure.addSuppressed(failure)
+                    throw anonymousFailure
                 }
             }
 
@@ -608,14 +735,17 @@ class ResolveAudioStreamUseCase
                 resolved.source,
                 resolved.runtimeVersion ?: "native",
             )
-            if (cache.size <= MAX_CACHE_ENTRIES) return
-            cache.entries.removeIf { !isFresh(it.value) }
-            val excess = cache.size - MAX_CACHE_ENTRIES
-            if (excess <= 0) return
-            cache.entries
-                .sortedBy { it.value.expiresAtMs }
-                .take(excess)
-                .forEach { entry -> cache.remove(entry.key, entry.value) }
+            if (cache.size > MAX_CACHE_ENTRIES) {
+                cache.entries.removeIf { !isFresh(it.value) }
+                val excess = cache.size - MAX_CACHE_ENTRIES
+                if (excess > 0) {
+                    cache.entries
+                        .sortedBy { it.value.expiresAtMs }
+                        .take(excess)
+                        .forEach { entry -> cache.remove(entry.key, entry.value) }
+                }
+            }
+            scheduleDiskPersist()
         }
 
         private fun putResolvedStream(
@@ -630,6 +760,125 @@ class ResolveAudioStreamUseCase
             ] = resolved
         }
 
+        private suspend fun hydrateFromDisk() {
+            try {
+                val persisted = diskCache.loadAllValid()
+                if (persisted.isEmpty()) return
+                val currentNetwork = runCatching { playbackNetworkConfiguration(context) }.getOrNull() ?: return
+                var restoredCount = 0
+                persisted.forEach { entry ->
+                    if (entry.key.networkIdentity != currentNetwork.networkIdentity) return@forEach
+                    val purpose =
+                        StreamPurpose.entries.firstOrNull { it.name == entry.key.purpose }
+                            ?: return@forEach
+                    val source =
+                        StreamSource.entries.firstOrNull { it.name == entry.stream.source }
+                            ?: return@forEach
+                    if (source != StreamSource.YOUTUBEI) return@forEach
+                    val key =
+                        CacheKey(
+                            mediaId = entry.key.mediaId,
+                            quality = entry.key.quality,
+                            networkMetered = entry.key.networkMetered,
+                            purpose = purpose,
+                            authFingerprint = entry.key.authFingerprint,
+                            pinnedFormatId = entry.key.pinnedFormatId,
+                            requiresSongMetadata = entry.key.requiresSongMetadata,
+                            network = currentNetwork,
+                        )
+                    val stream =
+                        ResolvedAudioStream(
+                            url = entry.stream.url,
+                            requestHeaders = entry.stream.requestHeaders,
+                            formatId = entry.stream.formatId,
+                            mimeType = entry.stream.mimeType,
+                            codecs = entry.stream.codecs,
+                            bitrate = entry.stream.bitrate,
+                            sampleRate = entry.stream.sampleRate,
+                            contentLength = entry.stream.contentLength,
+                            expiresAtMs = entry.stream.expiresAtMs,
+                            authFingerprint = entry.stream.authFingerprint,
+                            source = source,
+                            runtimeVersion = entry.stream.runtimeVersion,
+                            title = entry.stream.title,
+                            durationSeconds = entry.stream.durationSeconds,
+                            thumbnailUrl = entry.stream.thumbnailUrl,
+                            loudnessDb = entry.stream.loudnessDb,
+                            perceptualLoudnessDb = entry.stream.perceptualLoudnessDb,
+                            playbackTrackingUrl = entry.stream.playbackTrackingUrl,
+                            gvsPoTokenBinding =
+                                entry.stream.gvsPoTokenBinding?.let { name ->
+                                    GvsPoTokenBinding.entries.firstOrNull { it.name == name }
+                                },
+                            gvsPoTokenMinterGeneration = entry.stream.gvsPoTokenMinterGeneration,
+                            moduleSelection = null,
+                        )
+                    if (isFresh(stream) && cache.putIfAbsent(key, stream) == null) {
+                        restoredCount += 1
+                    }
+                }
+                if (restoredCount > 0) {
+                    Timber.tag(TAG).d("Hydrated %d stream URLs from disk cache", restoredCount)
+                }
+            } catch (failure: Throwable) {
+                Timber.tag(TAG).w(failure, "Failed to hydrate stream cache from disk")
+            } finally {
+                hydrated.complete(Unit)
+            }
+        }
+
+        private fun scheduleDiskPersist() {
+            val job =
+                scope.launch {
+                    delay(DISK_PERSIST_DEBOUNCE_MS)
+                    runCatching {
+                        diskCache.saveSnapshot(snapshotCacheForDisk())
+                    }
+                }
+            persistDebounceJob.getAndSet(job)?.cancel()
+        }
+
+        private fun snapshotCacheForDisk(): List<PersistedStreamEntry> =
+            cache.entries.mapNotNull { (key, stream) ->
+                if (stream.source != StreamSource.YOUTUBEI || !isFresh(stream)) return@mapNotNull null
+                PersistedStreamEntry(
+                    key =
+                        PersistedStreamKey(
+                            mediaId = key.mediaId,
+                            quality = key.quality,
+                            networkMetered = key.networkMetered,
+                            purpose = key.purpose.name,
+                            authFingerprint = key.authFingerprint,
+                            pinnedFormatId = key.pinnedFormatId,
+                            requiresSongMetadata = key.requiresSongMetadata,
+                            networkIdentity = key.network.networkIdentity,
+                        ),
+                    stream =
+                        PersistedStreamValue(
+                            url = stream.url,
+                            requestHeaders = stream.requestHeaders,
+                            formatId = stream.formatId,
+                            mimeType = stream.mimeType,
+                            codecs = stream.codecs,
+                            bitrate = stream.bitrate,
+                            sampleRate = stream.sampleRate,
+                            contentLength = stream.contentLength,
+                            expiresAtMs = stream.expiresAtMs,
+                            authFingerprint = stream.authFingerprint,
+                            source = stream.source.name,
+                            runtimeVersion = stream.runtimeVersion,
+                            title = stream.title,
+                            durationSeconds = stream.durationSeconds,
+                            thumbnailUrl = stream.thumbnailUrl,
+                            loudnessDb = stream.loudnessDb,
+                            perceptualLoudnessDb = stream.perceptualLoudnessDb,
+                            playbackTrackingUrl = stream.playbackTrackingUrl,
+                            gvsPoTokenBinding = stream.gvsPoTokenBinding?.name,
+                            gvsPoTokenMinterGeneration = stream.gvsPoTokenMinterGeneration,
+                        ),
+                )
+            }
+
         private fun isFresh(stream: ResolvedAudioStream): Boolean =
             stream.expiresAtMs > System.currentTimeMillis() + STREAM_EXPIRY_SAFETY_MS
 
@@ -641,5 +890,9 @@ class ResolveAudioStreamUseCase
             const val MAX_CACHE_ENTRIES = 256
             const val RESOLVE_BLOCKING_TIMEOUT_SECONDS = 50L
             const val RESOLVE_UNCACHED_TIMEOUT_MS = 45_000L
+            const val DISK_HYDRATE_TIMEOUT_MS = 150L
+            const val DISK_PERSIST_DEBOUNCE_MS = 250L
+            const val SECONDARY_HEDGE_DELAY_MS = 150L
+            const val FALLBACK_HEDGE_DELAY_MS = 450L
         }
     }

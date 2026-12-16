@@ -59,6 +59,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -83,6 +84,7 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.navigation.NavController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import moe.rukamori.archivetune.LocalDatabase
@@ -132,6 +134,7 @@ import moe.rukamori.archivetune.ui.utils.HeaderDownloadState
 import moe.rukamori.archivetune.ui.utils.backToMain
 import moe.rukamori.archivetune.ui.utils.formatCompactCount
 import moe.rukamori.archivetune.ui.utils.headerDownloadState
+import moe.rukamori.archivetune.ui.utils.prefetchOnTouchDown
 import moe.rukamori.archivetune.ui.utils.sendAddMissingDownloads
 import moe.rukamori.archivetune.ui.utils.sendRemoveDownloads
 import moe.rukamori.archivetune.utils.makeTimeString
@@ -506,6 +509,24 @@ fun LocalPlaylistScreen(
             mutableSongs.apply {
                 clear()
                 addAll(songs)
+            }
+        }
+    }
+
+    LaunchedEffect(lazyListState, songs) {
+        snapshotFlow {
+            lazyListState.layoutInfo.visibleItemsInfo.firstOrNull()?.index
+        }.distinctUntilChanged().collect { firstVisibleIndex ->
+            val activeSongs = if (!isSearching) mutableSongs else filteredSongs
+            if (firstVisibleIndex == null || activeSongs.isEmpty()) return@collect
+            val startSongIndex = (firstVisibleIndex - headerItems).coerceAtLeast(0)
+            val visibleSongIds =
+                activeSongs
+                    .drop(startSongIndex)
+                    .take(5)
+                    .map { it.song.id }
+            if (visibleSongIds.isNotEmpty()) {
+                playerConnection.prefetchViewport(visibleSongIds, maxCount = 5)
             }
         }
     }
@@ -983,6 +1004,7 @@ fun LocalPlaylistScreen(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
+                                        .prefetchOnTouchDown(song.song.id, playerConnection)
                                         .combinedClickable(
                                             onClick = {
                                                 if (song.song.id == mediaMetadata?.id) {
@@ -1072,6 +1094,7 @@ fun LocalPlaylistScreen(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
+                                        .prefetchOnTouchDown(song.song.id, playerConnection)
                                         .combinedClickable(
                                             onClick = {
                                                 if (!selection) {
