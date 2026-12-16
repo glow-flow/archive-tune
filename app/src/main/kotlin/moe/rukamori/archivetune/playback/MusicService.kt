@@ -3609,6 +3609,9 @@ class MusicService :
         val requestProfile = StreamClientUtils.resolveRequestProfile(failedUrl)
         val failedExpiredUrl = YTPlayerUtils.isExpiredOrNearExpiredStreamUrl(failedUrl)
 
+        if (responseException.responseCode == 403) {
+            resolveAudioStream.reportRejectedStream(failedUrl, mediaId)
+        }
         resolveAudioStream.invalidate(mediaId)
         YTPlayerUtils.invalidateCachedStreamUrls(mediaId)
         if (responseException.responseCode == 403) {

@@ -58,7 +58,7 @@ class FastNativeStreamResolver
                     val httpUrl = rawUrl.toHttpUrlOrNull() ?: return@mapNotNull null
                     if (httpUrl.queryParameter("sabr") == "1") return@mapNotNull null
                     val nParam = httpUrl.queryParameter("n")
-                    if (nParam != null && nParam.startsWith(UNDECIPHERED_N_PREFIX)) return@mapNotNull null
+                    if (!nParam.isNullOrBlank()) return@mapNotNull null
                     AudioCandidate(format = format, url = rawUrl, httpUrl = httpUrl)
                 }
 
@@ -215,7 +215,6 @@ class FastNativeStreamResolver
         private companion object {
             const val TAG = "FastNativeStream"
             const val PLAYABILITY_OK = "OK"
-            const val UNDECIPHERED_N_PREFIX = "enhanced_except_"
             const val LOW_QUALITY_MAX_BITRATE = 70_000
             const val ITAG_OPUS_LOW = 249
             val OPUS_ITAGS = setOf(249, 250, 251)

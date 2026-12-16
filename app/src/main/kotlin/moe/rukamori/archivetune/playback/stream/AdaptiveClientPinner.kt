@@ -15,9 +15,7 @@ import javax.inject.Singleton
 enum class FastStreamLane(
     val client: YouTubeClient,
 ) {
-    ANDROID_VR(YouTubeClient.ANDROID_VR_1_65_10),
     VISIONOS(YouTubeClient.VISIONOS),
-    TVHTML5_SIMPLY(YouTubeClient.TVHTML5_SIMPLY),
     ;
 
     val runtimeVersionTag: String

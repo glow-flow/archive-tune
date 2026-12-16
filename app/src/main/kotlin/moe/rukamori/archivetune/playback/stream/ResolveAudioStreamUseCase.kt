@@ -426,7 +426,6 @@ class ResolveAudioStreamUseCase
 
         fun invalidateSession() {
             sessionResetRequired.set(true)
-            clientPinner.reset()
             clear()
         }
 
